@@ -2010,7 +2010,7 @@ export default function DoctorSecretaryDashboard() {
             <div className="sec-records">
               <div className="sec-records-toolbar">
                 <div className="sec-records-left">
-                  <div className="sec-toolbar-title">Onsite Consultations</div>
+                  <div className="sec-toolbar-title">Onsite Patient Records</div>
                   <div className="sec-toolbar-sub">Records for the linked doctor. Payments are recorded here.</div>
                 </div>
                 <div className="sec-records-right">
