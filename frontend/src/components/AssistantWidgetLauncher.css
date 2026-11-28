@@ -57,10 +57,18 @@ body:has(.sidebar.collapsed, .pharm-sidebar.collapsed, .doc-sidebar.collapsed, .
   line-height: 1.2;
 }
 
+.assistant-launcher-title {
+  width: 100%;
+  text-align: center;
+}
+
 .assistant-launcher-label small {
+  display: block;
+  width: 100%;
   font-size: 0.73rem;
   font-weight: 600;
   opacity: 0.92;
+  text-align: center;
 }
 
 @media (max-width: 768px) {
