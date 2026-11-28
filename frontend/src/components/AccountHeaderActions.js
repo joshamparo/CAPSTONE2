@@ -74,6 +74,7 @@ export default function AccountHeaderActions({
 }) {
   const rootRef = useRef(null);
   const [showNotifications, setShowNotifications] = useState(false);
+  const [selectedNotification, setSelectedNotification] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
@@ -285,7 +286,9 @@ export default function AccountHeaderActions({
 
   const fetchSettings = async () => {
     if (!rawRole || !userEmail) return;
-    setSettingsLoading(true);
+    let hasCachedSettings = false;
+    try { hasCachedSettings = Boolean(localStorage.getItem('systemPreferences')); } catch (_) {}
+    setSettingsLoading(!hasCachedSettings);
     setSettingsError('');
     try {
       const res = await fetch(`${API_BASE}/api/staff/settings`, { headers: authHeaders });
@@ -298,6 +301,9 @@ export default function AccountHeaderActions({
         ...(prev && typeof prev === 'object' ? prev : {}),
         ...(json?.prefs && typeof json.prefs === 'object' ? json.prefs : {})
       }));
+      try {
+        localStorage.setItem('systemPreferences', JSON.stringify({ quietHours: false, privacyMode: false, autoPrint: false, ...(json?.prefs && typeof json.prefs === 'object' ? json.prefs : {}) }));
+      } catch (_) {}
     } catch (e) {
       setSettingsError(e.message || 'Failed to load settings');
     } finally {
@@ -691,11 +697,12 @@ export default function AccountHeaderActions({
                               type="button"
                               className={`aha-notif-item ${Number(n.unreadCount || 0) > 0 ? 'unread' : ''}`}
                               onClick={async () => {
+                                setSelectedNotification(n);
                                 if (typeof onOpenNotification === 'function') onOpenNotification(n);
                                 setShowNotifications(false);
                                 setShowSettings(false);
                                 setShowProfileMenu(false);
-                                await markNotificationAsRead(n.id);
+                                markNotificationAsRead(n.id);
                               }}
                             >
                               {(() => {
@@ -758,10 +765,8 @@ export default function AccountHeaderActions({
                       </div>
                     </div>
                     <div className="aha-dropdown-body">
-                      {settingsLoading ? (
-                        <div className="aha-muted">Loading…</div>
-                      ) : (
-                        <>
+                      <>
+                          {settingsLoading ? <div className="aha-settings-status" role="status">Refreshing settings…</div> : null}
                           {settingsError ? <div className="aha-muted">{settingsError}</div> : null}
                           {settingsSaved ? <div className="aha-settings-saved" role="status">Settings saved.</div> : null}
                           <div className="aha-settings-list">
@@ -816,8 +821,7 @@ export default function AccountHeaderActions({
                               </button>
                             </div>
                           </div>
-                        </>
-                      )}
+                      </>
                     </div>
                   </div>
                 ) : null}
@@ -951,6 +955,19 @@ export default function AccountHeaderActions({
           if (onSignOut) onSignOut();
         }}
       />
+
+      {selectedNotification ? (
+        <div className="aha-notif-detail-overlay" role="presentation" onClick={() => setSelectedNotification(null)}>
+          <section className="aha-notif-detail" role="dialog" aria-modal="true" aria-labelledby="aha-notif-detail-title" onClick={(e) => e.stopPropagation()}>
+            <div className="aha-notif-detail-head">
+              <h2 id="aha-notif-detail-title">{selectedNotification.title || 'Notification'}</h2>
+              <button type="button" className="aha-notif-detail-close" onClick={() => setSelectedNotification(null)} aria-label="Close notification details">×</button>
+            </div>
+            <p>{selectedNotification.message || 'No additional information is available.'}</p>
+            {selectedNotification.createdAt ? <time>{new Date(selectedNotification.createdAt).toLocaleString()}</time> : null}
+          </section>
+        </div>
+      ) : null}
 
       {showChangePasswordMenu ? (
         <ChangePasswordModal open={showPasswordModal} user={user} onClose={() => setShowPasswordModal(false)} />
