@@ -50,7 +50,10 @@ body:has(.sidebar.collapsed, .pharm-sidebar.collapsed, .doc-sidebar.collapsed, .
 .assistant-launcher-label {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  text-align: center;
   line-height: 1.2;
 }
 
