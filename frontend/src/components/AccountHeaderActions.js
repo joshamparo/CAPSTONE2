@@ -146,6 +146,18 @@ export default function AccountHeaderActions({
       return '';
     }
   }, [user]);
+  const notificationCacheKey = `staffNotifications:${canonicalizeRole(rawRole)}:${String(userEmail || '').trim().toLowerCase()}`;
+
+  useEffect(() => {
+    if (!rawRole || !userEmail) return;
+    try {
+      const cached = JSON.parse(localStorage.getItem(notificationCacheKey) || 'null');
+      setNotifItems(Array.isArray(cached?.items) ? cached.items : []);
+      setNotifUnreadCount(Number(cached?.unreadCount || 0) || 0);
+    } catch (_) {
+      // Ignore invalid or outdated local notification data.
+    }
+  }, [notificationCacheKey, rawRole, userEmail]);
   const roleBucket = useMemo(() => {
     if (rawRole === 'doctor') return 'Doctor';
     if (rawRole === 'nurse') return 'Nurse';
@@ -332,8 +344,12 @@ export default function AccountHeaderActions({
       const json = await res.json().catch(() => null);
       if (!res.ok) throw new Error(json?.message || 'Failed to load notifications');
       const items = Array.isArray(json?.items) ? json.items : [];
+      const unreadCount = Number(json?.unreadCount || 0) || 0;
       setNotifItems(items);
-      setNotifUnreadCount(Number(json?.unreadCount || 0) || 0);
+      setNotifUnreadCount(unreadCount);
+      try {
+        localStorage.setItem(notificationCacheKey, JSON.stringify({ items, unreadCount, savedAt: Date.now() }));
+      } catch (_) {}
     } catch (e) {
       setNotifError(e.name === 'AbortError' ? 'Notifications took too long to load. Please try again.' : (e.message || 'Failed to load notifications'));
     } finally {
@@ -632,7 +648,7 @@ export default function AccountHeaderActions({
                 onClick={() => {
                   const willOpen = !showNotifications;
                   setShowNotifications(willOpen);
-                  if (willOpen) fetchNotifications();
+                  if (willOpen) fetchNotifications({ silent: true });
                   setShowSettings(false);
                   setShowProfileMenu(false);
                 }}
@@ -665,10 +681,8 @@ export default function AccountHeaderActions({
                       </div>
                     </div>
                     <div className="aha-dropdown-body" aria-live="polite">
-                      {notifLoading ? (
+                      {notifLoading && !notifItems.length ? (
                         <div className="aha-muted">Loading…</div>
-                      ) : notifError ? (
-                        <div className="aha-muted">{notifError}</div>
                       ) : Array.isArray(notifItems) && notifItems.length ? (
                         <div className="aha-notif-list">
                           {notifItems.map((n) => (
@@ -706,7 +720,7 @@ export default function AccountHeaderActions({
                           ))}
                         </div>
                       ) : (
-                        <div className="aha-muted">You’re all caught up. No notifications right now.</div>
+                        <div className="aha-muted">{notifError || 'You’re all caught up. No notifications right now.'}</div>
                       )}
                     </div>
                   </div>

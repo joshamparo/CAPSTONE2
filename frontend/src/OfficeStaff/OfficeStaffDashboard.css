@@ -64,7 +64,7 @@
 .office-brand-text {
   font-weight: 1000;
   letter-spacing: -0.02em;
-  color: var(--office-text);
+  color: #ffffff;
   font-size: 1.02rem;
   line-height: 1;
   white-space: nowrap;
