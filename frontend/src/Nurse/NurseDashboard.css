@@ -135,7 +135,7 @@
   padding: 12px 16px;
   border: none;
   background: transparent;
-  color: rgba(255, 255, 255, 0.8);
+  color: #ffffff;
   font-weight: 600;
   font-size: 0.95rem;
   border-radius: 12px;
@@ -146,14 +146,14 @@
 }
 
 .nurse-nav-item:hover {
-  background-color: rgba(255, 255, 255, 0.1);
-  color: white;
+  background-color: rgba(255, 255, 255, 0.75);
+  color: #0f172a;
 }
 
 .nurse-nav-item.active {
   position: relative;
   background-color: white;
-  color: var(--brand-primary);
+  color: #0f172a;
   box-shadow: var(--shadow-md, 0 4px 12px -4px rgba(2,6,23,0.15));
   font-weight: 700;
 }

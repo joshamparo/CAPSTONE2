@@ -165,7 +165,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  color: var(--office-muted);
+  color: #ffffff;
   cursor: pointer;
   font-weight: 700;
   position: relative;
@@ -173,11 +173,16 @@
 }
 
 .office-nav-btn.active {
-  background: var(--brand-primary-wash, #fff7ed);
+  background: #ffffff;
   border-color: var(--brand-primary-ring, #fed7aa);
-  color: #9a3412;
+  color: #0f172a;
   box-shadow: var(--shadow-sm);
   font-weight: 700;
+}
+
+.office-nav-btn:hover:not(.active) {
+  background: rgba(255,255,255,0.75);
+  color: #0f172a;
 }
 
 .office-nav-btn.active::before {

@@ -191,7 +191,7 @@
 .pharm-nav-item.active {
   position: relative;
   background: white;
-  color: var(--brand-primary);
+  color: #0f172a;
   box-shadow: var(--shadow-md, 0 4px 12px -4px rgba(2,6,23,0.15));
   font-weight: 700;
 }
