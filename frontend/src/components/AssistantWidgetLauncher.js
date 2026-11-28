@@ -26,7 +26,7 @@ function AssistantLauncher({ pageClass, onOpen, loading = false }) {
       >
         <Bot size={20} />
         <span className="assistant-launcher-label">
-          Pascualinga Assistant
+          <span className="assistant-launcher-title">Pascualinga Assistant</span>
           <small>{loading ? 'Loading…' : 'Need help?'}</small>
         </span>
         <MessageCircleMore size={18} />
