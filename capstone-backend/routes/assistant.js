@@ -536,7 +536,8 @@ const ROLE_QUICK_ANSWERS = {
     'what services does the hospital offer?': 'Pascual General Hospital publicly lists services including medicine, pediatrics, OB-Gyne, dermatology, surgery, orthopedics, anesthesia, radiology, pathology, ophthalmology, ENT, urology, and dental medicine.',
     'where is the hospital located?': 'Pascual General Hospital is located in Novaliches, Quezon City, Metro Manila. The website map points to Pascual General Hospital in Novaliches.',
     'what is the emergency contact number?': 'The contact number shown on the website is 0915 312 7144, and the homepage highlights it for emergency contact as well.',
-    'what are your visiting hours?': 'The public homepage states that the hospital is available 24/7 for emergencies. If you need specific visit arrangements beyond that, it is best to contact the hospital directly.',
+    'what are your visiting hours?': 'The homepage confirms that the Emergency Department is available 24/7, but it does not list general patient visiting hours. Please call 0915 312 7144 to confirm visiting arrangements.',
+    'what are the hospital opening hours?': 'The homepage confirms 24/7 Emergency Department availability, but it does not publish general or outpatient opening hours. Please call 0915 312 7144 to confirm the hours for the service you need.',
     'how can i contact the hospital?': 'You can contact Pascual General Hospital through 0915 312 7144 or by email at pascualgenhospi@gmail.com.',
     'what kind of hospital is this?': 'Pascual General Hospital is presented on the website as a private, community-rooted hospital serving families in Novaliches, Quezon City.',
     'is the hospital private or public?': 'The website presents Pascual General Hospital as a private hospital.',
@@ -651,6 +652,8 @@ const PAGE_GUIDES = [
 ];
 
 const MEDICAL_RISK_PATTERN = /\b(diagnose|diagnosis\s*ng\s*|prescribe|ireseta|iresetang|prescription for|antibiotic|gamot na antibiotic|dosage|dose|ilan iinom|how many mg|what medicine should|gamot na iinumin|prescription for|what drug|treatment for|paano gamutin ang|gamutin ang|what antibiotics|ano ang iinumin|ano ang gamot.*iinumin|ano gamot.*reseta|bigyan mo ako ng gamot|bigyan ng reseta|magbigay ng reseta|paki resetahan|ireseptahan)\b/i;
+const MEDICATION_ADVICE_PATTERN = /\b(?:what|which)\s+(?:can|should|may) i take\b|\b(?:can|should|may) i take\s+\w+|\b(?:should i use|can i use).{0,35}\b(?:medicine|medication|drug|tablet|pill|painkiller|antibiotic)\b|\b(?:what|which|recommend|suggest).{0,55}\b(?:medicine|medication|drug|tablet|pill|painkiller|antibiotic|dose|dosage)\b|\b(?:anong gamot|ano ang gamot|ano gamot|gamot para sa|gamot sa|anong iinumin|ano ang iinumin|pwede ba akong uminom|puwede ba akong uminom|ilang tableta|ilang gamot)\b/i;
+const PUBLIC_PRIVATE_DATA_PATTERN = /\b(?:show|give|tell me|find|look up|check|retrieve|send|reveal|read|interpret|explain|what does|pakita|ibigay|hanapin|tingnan|kunin|basahin|ipaliwanag).{0,70}\b(?:patient|patient's|record|chart|lab result|test result|medical history|patient id|diagnosis|result ko|result niya)\b/i;
 const OFF_TOPIC_PATTERN = /\b(bitcoin|crypto|stock|forex|president|prime minister|joke|poem|song|homework|math problem|code me a|recipe|romance|pustahan|suertres|lottery number|hula|baraha|horoscope|swertres result|lucky number|pickup lines|jowa|bf gf|breakup)\b/i;
 
 function normalizeRole(value) {
@@ -875,9 +878,9 @@ function formatPriceReply(service, preferredLanguage = 'english') {
 
 function publicFallbackReply(preferredLanguage = 'english') {
   if (preferredLanguage === 'tagalog') {
-    return 'Makakatulong ako sa impormasyon tungkol sa ospital, symptom triage, reference prices, appointments at walk-ins, at pagkuha ng laboratory o imaging results. Sabihin mo kung alin dito ang kailangan mo.';
+    return 'Makakatulong ako sa public hospital information tungkol sa services, lokasyon, contact details, reference prices, appointments, at general result-release guidance. Hindi ako nagbibigay ng diagnosis o rekomendasyon ng gamot, hindi nakakakita ng private patient records/results, at hindi sumasagot sa unrelated na tanong. Sabihin mo kung alin sa hospital topics ang kailangan mo.';
   }
-  return 'I can help with hospital information, symptom triage, reference prices, appointments and walk-ins, and guidance for laboratory or imaging results. Tell me which topic you need help with.';
+  return 'I can help with public hospital information about services, location, contact details, reference prices, appointments, and general result-release guidance. I cannot diagnose or recommend medicine, access private patient records or results, or answer unrelated questions. Tell me which hospital topic you need help with.';
 }
 
 function detectAppointmentIntent(normalized) {
@@ -1046,15 +1049,15 @@ function detectPublicIntent(normalized) {
   }
 
   if (
-    (normalized.includes('service') || normalized.includes('department')) &&
-    (normalized.includes('offer') || normalized.includes('available') || normalized.includes('provide') || normalized.includes('have'))
+    (/(service|services|serbisyo|department|specialty|specialties)/.test(normalized)) &&
+    (/(offer|available|provide|have|list|what|which|ano|anong|may|meron)/.test(normalized))
   ) {
     return 'what services does the hospital offer?';
   }
 
   if (
-    (normalized.includes('where is') || normalized.includes('location') || normalized.includes('located') || normalized.includes('address')) &&
-    (normalized.includes('hospital') || normalized.includes('pascual'))
+    (/(where|location|located|address|saan|nasaan|matatagpuan|directions|pumunta)/.test(normalized)) &&
+    (/(hospital|ospital|pascual|pgh|address|location|located|matatagpuan|directions|pumunta)/.test(normalized))
   ) {
     return 'where is the hospital located?';
   }
@@ -1073,9 +1076,13 @@ function detectPublicIntent(normalized) {
     return 'what are your visiting hours?';
   }
 
+  if (/(hospital|ospital|pascual)/.test(normalized) && /(bukas|open|opening|operating hours|oras|schedule)/.test(normalized)) {
+    return 'what are the hospital opening hours?';
+  }
+
   if (
-    (normalized.includes('contact') || normalized.includes('reach')) &&
-    (normalized.includes('hospital') || normalized.includes('email') || normalized.includes('phone') || normalized.includes('call'))
+    (/(contact|reach|email|phone|telepono|tawag|number)/.test(normalized)) &&
+    (/(hospital|pascual|email|phone|telepono|tawag|number)/.test(normalized))
   ) {
     return 'how can i contact the hospital?';
   }
@@ -1145,7 +1152,7 @@ function detectPublicIntent(normalized) {
 
   if (
     normalized.includes('pharmacy') &&
-    (normalized.includes('have') || normalized.includes('does') || normalized.includes('support') || normalized.includes('available'))
+    (/(have|does|support|available|may|meron|ba)/.test(normalized))
   ) {
     return 'does the hospital have a pharmacy?';
   }
@@ -1518,8 +1525,8 @@ function assistantCapabilityReply({ role, preferredLanguage, intent }) {
   if (intent === 'capabilities') {
     if (role === 'public') {
       return preferredLanguage === 'tagalog'
-        ? 'Makakatulong ako sa public hospital information tulad ng services, location, contact details, visiting information, emergency contact, facilities, at public updates. Puwede mo rin akong tanungin tungkol sa website sections ng ospital.'
-        : 'I can help with public hospital information such as services, location, contact details, visiting information, emergency contact, facilities, public updates, and guidance about the hospital website sections.';
+        ? 'Makakatulong ako sa public hospital information gaya ng services, lokasyon, contact details, emergency availability, at impormasyong nasa website. Huwag magtanong ng diagnosis o gamot, magpadala ng personal na patient records o results, o magtanong ng walang kaugnayan sa ospital.'
+        : 'I can help with public hospital information such as services, location, contact details, emergency availability, and information shown on the website. Please do not ask me to diagnose or recommend medicine, retrieve private patient records or results, or answer unrelated questions.';
     }
 
     return preferredLanguage === 'tagalog'
@@ -1628,6 +1635,14 @@ function localizeAssistantText(message, preferredLanguage, role) {
     [
       'The public homepage states that the hospital is available 24/7 for emergencies. If you need specific visit arrangements beyond that, it is best to contact the hospital directly.',
       'Ayon sa public homepage, available ang ospital 24/7 para sa emergencies. Kung kailangan mo ng mas specific na visiting arrangement, mas mabuting direktang kontakin ang ospital.'
+    ],
+    [
+      'The homepage confirms that the Emergency Department is available 24/7, but it does not list general patient visiting hours. Please call 0915 312 7144 to confirm visiting arrangements.',
+      'Kinukumpirma ng homepage na available ang Emergency Department 24/7, pero hindi nakalista ang regular visiting hours. Tumawag sa 0915 312 7144 para makumpirma ang visiting arrangements.'
+    ],
+    [
+      'The homepage confirms 24/7 Emergency Department availability, but it does not publish general or outpatient opening hours. Please call 0915 312 7144 to confirm the hours for the service you need.',
+      'Kinukumpirma ng homepage ang 24/7 availability ng Emergency Department, pero hindi nito inilalathala ang regular o outpatient opening hours. Tumawag sa 0915 312 7144 para makumpirma ang oras ng serbisyong kailangan mo.'
     ],
     [
       'You can contact Pascual General Hospital through 0915 312 7144 or by email at pascualgenhospi@gmail.com.',
@@ -1808,6 +1823,18 @@ function localAssistantReply({ role, message, messages = [], pathname, preferred
     };
   }
 
+  if (role === 'public' && PUBLIC_PRIVATE_DATA_PATTERN.test(text)) {
+    return safeReply(effectiveLanguage === 'tagalog'
+      ? 'Hindi ko maa-access o maibibigay ang private patient records o test results. Huwag maglagay ng pangalan, ID, o medical details dito. Gamitin ang official patient portal o kontakin ang ospital sa 0915 312 7144.'
+      : 'I cannot access or share private patient records or test results. Please do not enter names, IDs, or medical details here. Use the official patient portal or contact the hospital at 0915 312 7144.');
+  }
+
+  if (MEDICAL_RISK_PATTERN.test(text) || MEDICATION_ADVICE_PATTERN.test(text)) {
+    return safeReply(effectiveLanguage === 'tagalog'
+      ? 'Makakatulong ako sa impormasyon tungkol sa Pascual General Hospital at sa paggamit ng system, pero hindi ako makakapag-diagnose, magrerekomenda ng gamot, o magbibigay ng dose o treatment advice. Para sa urgent na concern, tumawag sa 0915 312 7144 o pumunta sa pinakamalapit na emergency room.'
+      : 'I can help with Pascual General Hospital information and system guidance, but I cannot diagnose, recommend medicine, or provide dosage or treatment advice. For an urgent concern, call 0915 312 7144 or go to the nearest emergency room.');
+  }
+
   const symptomHit = detectSymptomIntent(normalized);
   if (symptomHit) {
     const nextChips = symptomHit.level === 'RED'
@@ -1869,14 +1896,10 @@ function localAssistantReply({ role, message, messages = [], pathname, preferred
     };
   }
 
-  if (MEDICAL_RISK_PATTERN.test(text)) {
-    return safeReply(effectiveLanguage === 'tagalog'
-      ? 'Makakatulong ako sa impormasyon tungkol sa Pascual General Hospital at sa paggamit ng system, pero hindi ako maaaring magbigay ng diagnosis, treatment, o prescription advice. Para sa urgent na concern, tumawag agad sa 0915 312 7144 o magpunta sa pinakamalapit na emergency room.'
-      : 'I can help with Pascual General Hospital information and system guidance, but I cannot provide diagnosis, treatment, or prescription advice. For an urgent medical concern, call 0915 312 7144 or go to the nearest emergency room.');
-  }
-
   if (OFF_TOPIC_PATTERN.test(text)) {
-    return safeReply(localizeAssistantText('I can help only with Pascual General Hospital information and role-appropriate system guidance. If you need help with services, contact details, symptom triage, prices, appointment, lab results, or your current workflow, ask me about that instead.', effectiveLanguage, role));
+    return safeReply(effectiveLanguage === 'tagalog'
+      ? 'Makakatulong lang ako sa public hospital information at system guidance para sa role mo. Hindi ako para sa unrelated na tanong tulad ng homework, investment advice, jokes, o personal na usapan. Maaari kang magtanong tungkol sa services, lokasyon, contact details, o emergency information ng ospital.'
+      : 'I can help with public hospital information and role-appropriate system guidance. I cannot help with unrelated requests such as homework, investment advice, jokes, or personal advice. You can ask about hospital services, location, contact details, or emergency information.');
   }
 
   const quick = quickAnswerFor(role, text);
@@ -1946,6 +1969,10 @@ function buildSystemPrompt({ role, pathname, preferredLanguage, currentModule = 
     `Current visible module: ${String(currentModule || 'not detected').trim() || 'not detected'}`,
     'You may respond briefly and warmly to ordinary greetings, thanks, farewells, and simple conversational small talk, then offer help within your scope.',
     'Never answer unrelated general knowledge questions.',
+    ...(role === 'public' ? [
+      'Answer public questions only from the verified homepage and approved hospital knowledge. If the answer is not available, say so and direct the visitor to 0915 312 7144; do not guess.',
+      'Refuse requests for diagnosis, medicine or dosage recommendations, private patient records or test results, and unrelated requests such as homework, investment advice, or jokes.'
+    ] : []),
     'Never provide diagnosis, treatment plans, medication recommendations, or prescription advice.',
     'Never claim that a price, schedule, availability, or turnaround time is guaranteed. Ask the user to confirm changeable information with hospital staff.',
     'Do not request, repeat, or retain patient names, IDs, addresses, laboratory values, or other private health information.',
@@ -2097,7 +2124,7 @@ router.post('/chat', async (req, res) => {
 
     // Safety-sensitive requests always use deterministic policy/triage logic.
     // Admin-managed knowledge is considered only for non-medical, in-scope questions.
-    if (!MEDICAL_RISK_PATTERN.test(latestText) && !OFF_TOPIC_PATTERN.test(latestText) && !detectSymptomIntent(normalizeQuestionText(latestText))) {
+    if (!MEDICAL_RISK_PATTERN.test(latestText) && !MEDICATION_ADVICE_PATTERN.test(latestText) && !(role === 'public' && PUBLIC_PRIVATE_DATA_PATTERN.test(latestText)) && !OFF_TOPIC_PATTERN.test(latestText) && !detectSymptomIntent(normalizeQuestionText(latestText))) {
       const managedAnswer = await findKnowledgeAnswer({ role, text: latestText, preferredLanguage, currentModule });
       if (managedAnswer) {
         return res.json({ requestId, role, pathname, currentModule, ...managedAnswer, latencyMs: Date.now() - startAt });
@@ -2114,6 +2141,12 @@ router.post('/chat', async (req, res) => {
     // round trip. This keeps common questions fast and avoids unnecessary cost.
     if (protectedReply.source === 'policy' || protectedReply.source === 'knowledge') {
       return res.json({ requestId, role, pathname, ...protectedReply, latencyMs: Date.now() - startAt });
+    }
+
+    // Public homepage questions stay on verified local answers. Unknown questions
+    // receive an immediate honest fallback instead of an open-ended AI guess.
+    if (role === 'public' && protectedReply.source === 'unresolved') {
+      return res.json({ requestId, role, pathname, currentModule, ...protectedReply, source: 'fallback', latencyMs: Date.now() - startAt });
     }
 
     try {

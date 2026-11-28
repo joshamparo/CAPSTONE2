@@ -21,11 +21,11 @@ const ROLE_LABELS = {
 
 const ROLE_QUICK_QUESTIONS = {
   public: [
-    'May lagnat ang baby ko — ano gagawin?',
-    'Magkano ang CBC at Urinalysis?',
-    'Paano magpa-appointment o mag-WALK-IN bukas?',
-    'Nasaan ang result ng X-ray / lab ko?',
-    'Emergency contact number at location?'
+    'What services does the hospital offer?',
+    'Where is the hospital located?',
+    'How can I contact the hospital?',
+    'Is the emergency department open 24/7?',
+    'What can I ask the assistant?'
   ],
   patient: [
     'Nasaan ang result ng lab / x-ray ko?',
