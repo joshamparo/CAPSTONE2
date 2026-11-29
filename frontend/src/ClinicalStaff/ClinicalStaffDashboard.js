@@ -1859,16 +1859,15 @@ export default function ClinicalStaffDashboard({ forcedRole }) {
                 <div className="cs-muted">Loading…</div>
               ) : (
                 <>
-                  <div className="cs-two-col">
-                    <div className="cs-card" style={{ boxShadow: 'none' }}>
+                  <div className="cs-card cs-order-summary">
                       <div className="cs-card-title">Summary</div>
-                      <div className="cs-muted">Patient: {viewingOrder.patientName || viewingOrder.patientId || '—'}</div>
-                      <div className="cs-muted" style={{ marginTop: 6 }}>Service: {viewingOrder.service || viewingOrder.kind || '—'}</div>
-                      <div className="cs-muted" style={{ marginTop: 6 }}>
-                        Status: <span className={statusBadgeClass(viewingOrder.status)}>{viewingOrder.status || '—'}</span>
+                      <div className="cs-order-summary-grid">
+                        <div className="cs-order-meta"><span>Patient</span><strong>{viewingOrder.patientName || viewingOrder.patientId || '—'}</strong></div>
+                        <div className="cs-order-meta"><span>Service</span><strong>{viewingOrder.service || viewingOrder.kind || '—'}</strong></div>
+                        <div className="cs-order-meta"><span>Status</span><strong><span className={statusBadgeClass(viewingOrder.status)}>{viewingOrder.status || '—'}</span></strong></div>
+                        <div className="cs-order-meta"><span>Scheduled</span><strong>{viewingOrder.scheduledAt ? fmtWhen(viewingOrder.scheduledAt) : '—'}</strong></div>
                       </div>
-                      <div className="cs-muted" style={{ marginTop: 6 }}>Scheduled: {viewingOrder.scheduledAt ? fmtWhen(viewingOrder.scheduledAt) : '—'}</div>
-                      <div className="cs-toolbar" style={{ marginTop: 10 }}>
+                      <div className="cs-toolbar cs-order-summary-actions">
                         <button type="button" className="cs-btn secondary" onClick={() => handleQuickStatus(viewingOrder.id, 'In Progress')} disabled={String(viewingOrder.status || '').toLowerCase() === 'completed'}>
                           Start
                         </button>
@@ -1876,16 +1875,15 @@ export default function ClinicalStaffDashboard({ forcedRole }) {
                           Complete
                         </button>
                       </div>
-                    </div>
                   </div>
 
-                  <div className="cs-card" style={{ marginTop: 12 }}>
+                  <div className="cs-card cs-order-results-card">
                     <div className="cs-card-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                       <span>Upload Result</span>
                       <span className="cs-badge">{cfg.resultType}</span>
                     </div>
-                    <div className="cs-two-col" style={{ marginTop: 10 }}>
-                      <div className="cs-toolbar" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+                    <div className="cs-order-workspace">
+                      <div className="cs-toolbar cs-order-upload">
                         <input aria-label="Result title" className="cs-input" value={resultTitle} onChange={(e) => setResultTitle(e.target.value)} placeholder="Result title" />
                         <input aria-label="Result Date" className="cs-input" type="date" value={resultDate} onChange={(e) => setResultDate(e.target.value)} />
                         <input aria-label="Upload result file"
@@ -1905,10 +1903,10 @@ export default function ClinicalStaffDashboard({ forcedRole }) {
                         {resultError ? <div className="cs-muted">{resultError}</div> : null}
                       </div>
 
-                      <div>
+                      <div className="cs-order-results">
                         <div className="cs-muted" style={{ marginBottom: 8 }}>Results for this order</div>
                         {orderDetail?.results?.length ? (
-                          <table className="cs-table">
+                          <div className="cs-order-results-scroll"><table className="cs-table cs-order-results-table">
                             <thead>
                               <tr>
                                 <th>Title</th>
@@ -1945,7 +1943,7 @@ export default function ClinicalStaffDashboard({ forcedRole }) {
                                 </tr>
                               ))}
                             </tbody>
-                          </table>
+                          </table></div>
                         ) : (
                           <div className="cs-muted">No results yet.</div>
                         )}
