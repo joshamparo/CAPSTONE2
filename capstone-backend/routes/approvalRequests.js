@@ -7,6 +7,7 @@ const { normalizeNurseDepartment } = require('../middleware/requireNurseDepartme
 const { createClient } = require('@supabase/supabase-js');
 const { recordVideoConsultationPayment } = require('../utils/billingLedger');
 const { sendError } = require('../utils/httpErrors');
+const { sharedBookingEnabled, rejectAppointmentIfReserved } = require('../utils/sharedDoctorBooking');
 
 let supabaseAdmin = null;
 function isUuid(value) {
@@ -573,6 +574,11 @@ async function createAppointmentFromSecretaryApproval({ id, hdr, requestRow, sec
   if (reqDoctorId && doctorUuid && reqDoctorId !== doctorUuid) {
     throw new Error('Forbidden');
   }
+  if (sharedBookingEnabled() && !isUuid(doctorUuid)) {
+    const error = new Error('Shared booking requires a doctor linked to this request.');
+    error.statusCode = 409;
+    throw error;
+  }
 
   const apptDate = requestRow.requested_date ? new Date(requestRow.requested_date) : null;
   const apptTime = requestRow.requested_time ? new Date(requestRow.requested_time) : null;
@@ -634,8 +640,7 @@ async function createAppointmentFromSecretaryApproval({ id, hdr, requestRow, sec
     prisma.patients.update({ where: { id: patient.patientId }, data: { email: effectiveEmail } }).catch(() => {});
   }
 
-  const appt = legacyAppointment || await prisma.appointments.create({
-    data: {
+  const appointmentData = {
       first_name: patient.firstName || null,
       last_name: patient.lastName || null,
       email: effectiveEmail,
@@ -663,8 +668,22 @@ async function createAppointmentFromSecretaryApproval({ id, hdr, requestRow, sec
         amount: requestRow.amount != null ? Number(requestRow.amount) : null,
         currency: requestRow.currency || 'PHP'
       } : {})
-    }
-  });
+  };
+  const appt = sharedBookingEnabled()
+    ? await prisma.$transaction(async (tx) => {
+        if (!legacyAppointment) {
+          await rejectAppointmentIfReserved(tx, {
+            doctorId: doctorUuid,
+            date: apptDate.toISOString().slice(0, 10),
+            time: normalizeTimeToHHMM(apptTime),
+            reservationRef: requestRow.reservation_ref || null,
+            approvalRequestId: id,
+            bookingRef: requestRow.booking_ref || null
+          });
+        }
+        return legacyAppointment || tx.appointments.create({ data: appointmentData });
+      })
+    : (legacyAppointment || await prisma.appointments.create({ data: appointmentData }));
 
   if (legacyAppointment) {
     await prisma.appointments.update({
@@ -1974,8 +1993,10 @@ router.post('/:id/finalize', async (req, res) => {
       }
     }
 
-    const appt = await prisma.appointments.create({
-      data: {
+    if (sharedBookingEnabled() && !isUuid(doctorUuid)) {
+      return res.status(409).json({ message: 'Shared booking requires a doctor linked to this request.' });
+    }
+    const appointmentData = {
         first_name: patient.firstName || null,
         last_name: patient.lastName || null,
         email: patient.email || null,
@@ -1989,8 +2010,20 @@ router.post('/:id/finalize', async (req, res) => {
         patient_id: patient.patientId,
         consultation_mode: consultationMode,
         status: 'Confirmed'
-      }
-    });
+    };
+    const appt = sharedBookingEnabled()
+      ? await prisma.$transaction(async (tx) => {
+          await rejectAppointmentIfReserved(tx, {
+            doctorId: doctorUuid,
+            date: apptDate.toISOString().slice(0, 10),
+            time: normalizeTimeToHHMM(apptTime),
+            reservationRef: requestRow.reservation_ref || null,
+            approvalRequestId: id,
+            bookingRef: requestRow.booking_ref || null
+          });
+          return tx.appointments.create({ data: appointmentData });
+        })
+      : await prisma.appointments.create({ data: appointmentData });
 
     const updatedRows = await prisma.$queryRaw`
       UPDATE appointment_approval_requests

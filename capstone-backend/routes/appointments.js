@@ -26,6 +26,7 @@ const { ensureBillingTablesExist, toMoney } = require('../utils/billingLedger');
 const { sendEmail } = require('../utils/mailer');
 const { appointmentEmail } = require('../utils/emailTemplates');
 const { sendError } = require('../utils/httpErrors');
+const { sharedBookingEnabled, isUuid, rejectAppointmentIfReserved, parseDateOnly, parseTimeOnly } = require('../utils/sharedDoctorBooking');
 
 let supabaseAdmin = null;
 // Retained as a no-op while older trace call sites are phased out. Video
@@ -636,6 +637,7 @@ async function finalizeApprovedVideoRequestsForDate(dateStr) {
     dateOnly.setHours(0, 0, 0, 0);
 
     try {
+        const reservationRefColumn = sharedBookingEnabled() ? ', reservation_ref' : '';
         const reqRows = await prisma.$queryRawUnsafe(
             `
             SELECT
@@ -648,7 +650,8 @@ async function finalizeApprovedVideoRequestsForDate(dateStr) {
               requested_time,
               service_type,
               reason,
-              email
+              email,
+              booking_ref${reservationRefColumn}
             FROM public.appointment_approval_requests
             WHERE status = 'Approved'
               AND appointment_id IS NULL
@@ -689,10 +692,8 @@ async function finalizeApprovedVideoRequestsForDate(dateStr) {
                 })
                 .catch(() => null);
 
-            const appt =
-                existing ||
-                (await prisma.appointments.create({
-                    data: {
+            if (sharedBookingEnabled() && !isUuid(doctorUuid)) continue;
+            const appointmentData = {
                         first_name: firstName,
                         last_name: lastName,
                         email,
@@ -704,9 +705,22 @@ async function finalizeApprovedVideoRequestsForDate(dateStr) {
                         patient_id: patientId,
                         consultation_mode: 'video',
                         status: 'Confirmed'
-                    },
-                    select: { id: true }
-                }));
+            };
+            const appt = sharedBookingEnabled()
+                ? await prisma.$transaction(async (tx) => {
+                    if (!existing) {
+                        await rejectAppointmentIfReserved(tx, {
+                            doctorId: doctorUuid,
+                            date: requestedDate.toISOString().slice(0, 10),
+                            time: formatHHmm(requestedTime),
+                            reservationRef: r.reservation_ref || null,
+                            approvalRequestId: r.id,
+                            bookingRef: r.booking_ref || null
+                        });
+                    }
+                    return existing || tx.appointments.create({ data: appointmentData, select: { id: true } });
+                })
+                : (existing || await prisma.appointments.create({ data: appointmentData, select: { id: true } }));
 
             await prisma.$executeRawUnsafe(
                 `
@@ -735,6 +749,7 @@ async function finalizeApprovedVideoRequestsForRange(startStr, endStr) {
     endDate.setHours(23, 59, 59, 999);
 
     try {
+        const reservationRefColumn = sharedBookingEnabled() ? ', reservation_ref' : '';
         const reqRows = await prisma.$queryRawUnsafe(
             `
             SELECT
@@ -747,7 +762,8 @@ async function finalizeApprovedVideoRequestsForRange(startStr, endStr) {
               requested_time,
               service_type,
               reason,
-              email
+              email,
+              booking_ref${reservationRefColumn}
             FROM public.appointment_approval_requests
             WHERE status = 'Approved'
               AND appointment_id IS NULL
@@ -790,10 +806,8 @@ async function finalizeApprovedVideoRequestsForRange(startStr, endStr) {
                 })
                 .catch(() => null);
 
-            const appt =
-                existing ||
-                (await prisma.appointments.create({
-                    data: {
+            if (sharedBookingEnabled() && !isUuid(doctorUuid)) continue;
+            const appointmentData = {
                         first_name: firstName,
                         last_name: lastName,
                         email,
@@ -805,9 +819,22 @@ async function finalizeApprovedVideoRequestsForRange(startStr, endStr) {
                         patient_id: patientId,
                         consultation_mode: 'video',
                         status: 'Confirmed'
-                    },
-                    select: { id: true }
-                }));
+            };
+            const appt = sharedBookingEnabled()
+                ? await prisma.$transaction(async (tx) => {
+                    if (!existing) {
+                        await rejectAppointmentIfReserved(tx, {
+                            doctorId: doctorUuid,
+                            date: requestedDate.toISOString().slice(0, 10),
+                            time: formatHHmm(requestedTime),
+                            reservationRef: r.reservation_ref || null,
+                            approvalRequestId: r.id,
+                            bookingRef: r.booking_ref || null
+                        });
+                    }
+                    return existing || tx.appointments.create({ data: appointmentData, select: { id: true } });
+                })
+                : (existing || await prisma.appointments.create({ data: appointmentData, select: { id: true } }));
 
             await prisma.$executeRawUnsafe(
                 `
@@ -2109,8 +2136,7 @@ router.post('/', async (req, res) => {
         }
 
         const routing = newAppointmentRouting(resolvedMode, doctorUuid);
-        const newAppointment = await prisma.appointments.create({
-            data: {
+        const appointmentData = {
                 first_name: firstName,
                 last_name: lastName,
                 middle_name: middleName,
@@ -2140,8 +2166,25 @@ router.post('/', async (req, res) => {
                 assignment_status: routing.assignmentStatus,
                 assigned_at: routing.assignedAt,
                 assigned_by: null
+            };
+        let newAppointment;
+        if (sharedBookingEnabled()) {
+            const dateKey = parseDateOnly(String(appointmentDate).slice(0, 10));
+            const timeKey = parseTimeOnly(String(appointmentTime).slice(0, 5));
+            if (!routing.doctorUuid || !dateKey || !timeKey) {
+                return res.status(409).json({ message: 'Shared booking requires a selected doctor and valid date/time.' });
             }
-        });
+            newAppointment = await prisma.$transaction(async (tx) => {
+                await rejectAppointmentIfReserved(tx, {
+                    doctorId: routing.doctorUuid,
+                    date: dateKey,
+                    time: timeKey
+                });
+                return tx.appointments.create({ data: appointmentData });
+            });
+        } else {
+            newAppointment = await prisma.appointments.create({ data: appointmentData });
+        }
 
         setTimeout(() => {
             applyAiTriageToAppointment(newAppointment.id.toString()).catch(() => {});
@@ -2161,7 +2204,7 @@ router.post('/', async (req, res) => {
             assignedAt: newAppointment.assigned_at ?? null
         });
     } catch (err) {
-        res.status(400).json({ message: err.message });
+        res.status(err.statusCode || (err.code === 'P2002' ? 409 : 400)).json({ message: err.message });
     }
 });
 

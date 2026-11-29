@@ -19,6 +19,7 @@ const { appendNurseClinicalRecord } = require('../utils/nurseClinicalRecords');
 const { getIntakeDoctorIds, hasIntakeSecretary } = require('../utils/intakeSecretary');
 const { Prisma } = require('@prisma/client');
 const { createPatientLabFileUrl } = require('../utils/labFileAccessToken');
+const { sharedBookingEnabled, rejectAppointmentIfReserved } = require('../utils/sharedDoctorBooking');
 
 let _supabaseAdmin = null;
 function getSupabaseAdmin() {
@@ -1956,6 +1957,22 @@ router.post('/walk-in-intake', requireRole(['admin', 'nurse']), requireIdempoten
                 const ticketDateKey = routeMeta.type === 'onsite_consult' && preferredDateRaw ? preferredDateRaw : manilaDateKey;
                 const { seq: walkinSeq, ticket: walkinTicket } = await nextWalkInTicket(tx, ticketDateKey, ticketDoctorKey);
                 const walkinTicketDate = new Date(`${ticketDateKey}T00:00:00.000Z`);
+
+                if (sharedBookingEnabled() && routeMeta.type === 'onsite_consult' && preferredDateRaw && preferredTimeRaw) {
+                    if (!reservedDoctorId) {
+                        const err = new Error('A selected doctor is required for shared onsite booking.');
+                        err.statusCode = 409;
+                        throw err;
+                    }
+                    await rejectAppointmentIfReserved(tx, {
+                        doctorId: reservedDoctorId,
+                        date: preferredDateRaw,
+                        time: (() => {
+                            const [hour, minute] = preferredTimeRaw.split(':').map(Number);
+                            return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+                        })()
+                    });
+                }
 
                 const appointment = await tx.appointments.create({
                     data: {
