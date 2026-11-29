@@ -64,7 +64,7 @@
 .office-brand-text {
   font-weight: 1000;
   letter-spacing: -0.02em;
-  color: #ffffff;
+  color: var(--office-text, #0f172a);
   font-size: 1.02rem;
   line-height: 1;
   white-space: nowrap;
@@ -165,7 +165,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  color: #ffffff;
+  color: var(--office-text, #0f172a);
   cursor: pointer;
   font-weight: 700;
   position: relative;
@@ -181,8 +181,9 @@
 }
 
 .office-nav-btn:hover:not(.active) {
-  background: rgba(255,255,255,0.75);
-  color: #0f172a;
+  background: var(--brand-primary-wash, #fff7ed);
+  border-color: var(--brand-primary-ring, #fed7aa);
+  color: var(--office-text, #0f172a);
 }
 
 .office-nav-btn.active::before {
