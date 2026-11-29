@@ -296,6 +296,7 @@ const doctorPatientsRoutes = require('./routes/doctorPatients');
 const doctorRoutes = require('./routes/doctor');
 const doctorAvailabilityRoutes = require('./routes/doctorAvailability');
 const videoConsultRoutes = require('./routes/videoConsults');
+const sharedDoctorBookingRoutes = require('./routes/sharedDoctorBooking');
 const assistantRoutes = require('./routes/assistant');
 const assistantKnowledgeRoutes = require('./routes/assistantKnowledge');
 const nurseWorkflowRoutes = require('./routes/nurseWorkflow');
@@ -333,6 +334,7 @@ app.use('/api/doctor', doctorRoutes);
 // This router already defines `/doctors/:doctorId/availability/...` paths.
 app.use('/api', doctorAvailabilityRoutes);
 app.use('/api/video-consults', videoConsultRoutes);
+app.use('/api/shared-doctor-booking', sharedDoctorBookingRoutes);
 app.use('/api/assistant', assistantRoutes);
 app.use('/api/assistant-knowledge', assistantKnowledgeRoutes);
 app.use('/api/nurse-workflow', nurseWorkflowRoutes);

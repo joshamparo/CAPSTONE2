@@ -7,6 +7,7 @@ const { sendError } = require('../utils/httpErrors');
 const { normalizeEmail, parseLimit, parseOffset, parseDate } = require('../utils/normalize');
 const { createClient } = require('@supabase/supabase-js');
 const { getIntakeDoctorIds } = require('../utils/intakeSecretary');
+const { sharedBookingEnabled, rejectAppointmentIfReserved } = require('../utils/sharedDoctorBooking');
 
 const DOCTOR_SPECIALIZATION_MASTER_LIST = [
   'Surgery',
@@ -1647,6 +1648,7 @@ router.post('/appointments/onsite', requireRole(['patient']), async (req, res) =
     const timePreference = ['morning', 'afternoon', 'any'].includes(timePreferenceRaw) ? timePreferenceRaw : (timePreferenceRaw ? '' : 'any');
     if (timeRaw && !timeStr) return res.status(400).json({ message: 'Invalid time' });
     if (!timeStr && !timePreference) return res.status(400).json({ message: 'Invalid timePreference' });
+    if (sharedBookingEnabled() && !timeStr) return res.status(409).json({ message: 'Choose an available time slot to book under the shared schedule.' });
     const blocked = await loadBlockedDates({ doctorId, from: dateKey(dateObj), to: dateKey(dateObj) });
     const dayBlocked = (Array.isArray(blocked) ? blocked : []).some((b) => !b?.startTime && !b?.endTime);
     if (dayBlocked) {
@@ -1710,8 +1712,7 @@ router.post('/appointments/onsite', requireRole(['patient']), async (req, res) =
       dummy = d;
     }
 
-    const apt = await prisma.appointments.create({
-      data: {
+    const appointmentData = {
         first_name: firstName,
         last_name: lastName,
         email,
@@ -1724,8 +1725,13 @@ router.post('/appointments/onsite', requireRole(['patient']), async (req, res) =
         patient_id: patient.id,
         consultation_mode: 'onsite',
         status: 'Pending'
-      }
-    });
+    };
+    const apt = sharedBookingEnabled()
+      ? await prisma.$transaction(async (tx) => {
+          await rejectAppointmentIfReserved(tx, { doctorId, date: dateKey(dateObj), time: timeStr });
+          return tx.appointments.create({ data: appointmentData });
+        })
+      : await prisma.appointments.create({ data: appointmentData });
 
     res.status(201).json({
       id: apt.id.toString(),

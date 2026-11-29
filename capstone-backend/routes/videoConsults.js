@@ -3,8 +3,32 @@ const crypto = require('crypto');
 const { Prisma } = require('@prisma/client');
 const prisma = require('../utils/prisma');
 const requireRole = require('../middleware/requireRole');
+const {
+  sharedBookingEnabled,
+  isUuid,
+  getAvailableSlots: getSharedAvailableSlots,
+  reserveSlot,
+  releaseReservation,
+  getReservation,
+  confirmReservationPayment
+} = require('../utils/sharedDoctorBooking');
 
 const router = express.Router();
+
+async function releaseVideoHoldReservation(reservationRef, patientId, bookingRef, holdStatus = 'PAYMENT_FAILED') {
+  if (reservationRef) {
+    await releaseReservation({ reservationRef, patientId }).catch(() => null);
+  }
+  if (bookingRef && sharedBookingEnabled()) {
+    await prisma.$executeRaw(Prisma.sql`
+      UPDATE video_booking_holds
+      SET status = ${holdStatus}, updated_at = now()
+      WHERE booking_ref = ${String(bookingRef)}
+        AND status IN ('HOLD', 'CHECKOUT_CREATED')
+    `).catch(() => null);
+  }
+}
+
 
 async function ensureVideoBookingTables() {
   await prisma.$executeRawUnsafe(`
@@ -458,6 +482,37 @@ router.get('/slots', requireRole(['patient']), async (req, res) => {
     const specialization = String(req.query.specialization || '').trim();
     const serviceType = String(req.query.serviceType || '').trim();
     const autoAssign = String(req.query.autoAssign || '').trim().toLowerCase() === 'true';
+    if (sharedBookingEnabled()) {
+      if (!autoAssign) {
+        let dn = doctorName;
+        let docUuid = null;
+        if (doctorId) {
+          const provider = await resolveVideoProviderById(doctorId);
+          if (provider) {
+            docUuid = provider.id;
+            dn = provider.name;
+          }
+        }
+        if (!docUuid && dn) docUuid = await resolveDoctorUuidFromDoctorName(dn);
+        if (!isUuid(docUuid)) return res.status(400).json({ message: 'A valid doctorId is required for shared availability.' });
+        const slots = await getSharedAvailableSlots({ doctorId: docUuid, date });
+        return res.json(slots.map((slot) => ({ ...slot, doctorName: dn || null, doctorId: docUuid })));
+      }
+
+      const specEff = specialization || inferSpecializationFromServiceType(serviceType);
+      const doctors = await fetchDoctorList({ specialization: specEff });
+      const firstDoctorByTime = new Map();
+      for (const doc of doctors) {
+        if (!isUuid(doc?.id) || !doc?.name) continue;
+        const slots = await getSharedAvailableSlots({ doctorId: String(doc.id), date });
+        for (const slot of slots) {
+          if (!firstDoctorByTime.has(slot.time)) {
+            firstDoctorByTime.set(slot.time, { ...slot, doctorName: doc.name, doctorId: String(doc.id) });
+          }
+        }
+      }
+      return res.json(Array.from(firstDoctorByTime.values()).sort((a, b) => a.time.localeCompare(b.time)));
+    }
     const { slotMinutes, start, end } = getSlotConfig();
 
     const startMin = minutesFromTimeStr(start);
@@ -549,6 +604,7 @@ router.get('/slots', requireRole(['patient']), async (req, res) => {
 });
 
 router.post('/holds', requireRole(['patient']), async (req, res) => {
+  let reservationRefForCleanup = null;
   try {
     const { patientId, patientEmail, patientName, doctorName, doctorId, specialization, serviceType, date, time, amount, currency, autoAssign } = req.body || {};
     const role = inferRole(req);
@@ -564,7 +620,51 @@ router.post('/holds', requireRole(['patient']), async (req, res) => {
     let docUuid = String(doctorId || '').trim() || null;
     const spec = String(specialization || '').trim() || inferSpecializationFromServiceType(serviceType);
     const auto = !!autoAssign;
-    if (auto) {
+    let sharedReservation = null;
+    let sharedPatientIdForHold = null;
+    if (sharedBookingEnabled()) {
+      const authenticatedPatientId = String(req.auth?.id || '').trim();
+      if (!isUuid(authenticatedPatientId)) return res.status(401).json({ message: 'A verified patient account is required.' });
+      sharedPatientIdForHold = authenticatedPatientId;
+      if (auto) {
+        const options = await fetchDoctorList({ specialization: spec });
+        for (const doc of options) {
+          if (!isUuid(doc?.id) || !doc?.name) continue;
+          try {
+            sharedReservation = await reserveSlot({
+              doctorId: String(doc.id), date: day, time: t, mode: 'video',
+              patientId: authenticatedPatientId, ttlMinutes: 15
+            });
+            dn = doc.name;
+            docUuid = String(doc.id);
+            break;
+          } catch (error) {
+            if (Number(error?.statusCode) === 409) continue;
+            throw error;
+          }
+        }
+        if (!sharedReservation) return res.status(409).json({ message: 'No doctor available for that shared slot.' });
+      } else {
+        if (docUuid && !dn) {
+          const provider = await resolveVideoProviderById(docUuid);
+          if (provider) {
+            docUuid = provider.id;
+            dn = provider.name;
+          }
+        }
+        if (!docUuid && dn) docUuid = await resolveDoctorUuidFromDoctorName(dn);
+        if (!isUuid(docUuid)) return res.status(400).json({ message: 'A valid doctorId is required for shared booking.' });
+        if (!dn) {
+          const provider = await resolveVideoProviderById(docUuid);
+          dn = provider?.name || '';
+        }
+        sharedReservation = await reserveSlot({
+          doctorId: docUuid, date: day, time: t, mode: 'video',
+          patientId: authenticatedPatientId, ttlMinutes: 15
+        });
+      }
+      reservationRefForCleanup = sharedReservation.reservation_ref;
+    } else if (auto) {
       const options = await fetchDoctorList({ specialization: spec });
       for (const doc of options) {
         const candidate = doc?.name;
@@ -613,11 +713,11 @@ router.post('/holds', requireRole(['patient']), async (req, res) => {
           booking_ref, patient_id, patient_email, patient_name,
           doctor_name, doctor_id, specialization, service_type,
           start_at, end_at, slot_date, slot_time, status, expires_at,
-          amount, currency
+          amount, currency${sharedReservation ? Prisma.sql`, shared_reservation_ref` : Prisma.empty}
         )
         VALUES (
           ${bookingRef},
-          ${patientId ? String(patientId) : null}::uuid,
+          ${sharedReservation ? sharedPatientIdForHold : (patientId ? String(patientId) : null)}::uuid,
           ${email || null},
           ${name || null},
           ${dn || null},
@@ -631,11 +731,12 @@ router.post('/holds', requireRole(['patient']), async (req, res) => {
           'HOLD',
           ${expiresAt}::timestamptz,
           ${safeAmount},
-          ${cur}
+          ${cur}${sharedReservation ? Prisma.sql`, ${sharedReservation.reservation_ref}::uuid` : Prisma.empty}
         )
       `
     );
 
+    reservationRefForCleanup = null;
     res.status(201).json({
       bookingRef,
       doctorName: dn,
@@ -645,10 +746,14 @@ router.post('/holds', requireRole(['patient']), async (req, res) => {
       time: t,
       amount: safeAmount,
       currency: cur,
-      expiresAt: expiresAt.toISOString()
+      expiresAt: expiresAt.toISOString(),
+      ...(sharedReservation ? { reservationRef: sharedReservation.reservation_ref } : {})
     });
   } catch (e) {
-    res.status(400).json({ message: e.message || 'Failed to create hold.' });
+    if (reservationRefForCleanup) {
+      await releaseReservation({ reservationRef: reservationRefForCleanup, patientId: req.auth?.id }).catch(() => null);
+    }
+    res.status(Number(e?.statusCode) || 400).json({ message: e.message || 'Failed to create hold.' });
   }
 });
 
@@ -701,13 +806,14 @@ async function paymongoCreateCheckoutSession({ amount, currency, description, su
 }
 
 router.post('/checkout', requireRole(['patient']), async (req, res) => {
+  let reservationRefForCleanup = null;
   try {
     const bookingRef = String(req.body?.bookingRef || '').trim();
     if (!bookingRef) return res.status(400).json({ message: 'Missing bookingRef.' });
 
     const rows = await prisma.$queryRaw(
       Prisma.sql`
-        SELECT booking_ref, doctor_name, service_type, amount, currency, expires_at, status
+        SELECT booking_ref, patient_id, doctor_name, service_type, amount, currency, expires_at, status${sharedBookingEnabled() ? Prisma.sql`, shared_reservation_ref` : Prisma.empty}
         FROM video_booking_holds
         WHERE booking_ref = ${bookingRef}
         LIMIT 1
@@ -715,16 +821,31 @@ router.post('/checkout', requireRole(['patient']), async (req, res) => {
     );
     const hold = Array.isArray(rows) ? rows[0] : null;
     if (!hold) return res.status(404).json({ message: 'Hold not found.' });
-
-    const expiresAt = hold?.expires_at ? new Date(hold.expires_at) : null;
-    if (expiresAt && expiresAt.getTime() < Date.now() && String(hold.status || '').toUpperCase() === 'HOLD') {
-      await prisma.$executeRaw(Prisma.sql`UPDATE video_booking_holds SET status = 'EXPIRED', updated_at = now() WHERE booking_ref = ${bookingRef}`);
-      return res.status(409).json({ message: 'Hold expired.' });
+    if (sharedBookingEnabled() && String(hold.patient_id || '') !== String(req.auth?.id || '')) {
+      return res.status(404).json({ message: 'Hold not found.' });
+    }
+    const status = String(hold.status || '').trim().toUpperCase();
+    if (['PAID', 'APPROVAL_PENDING', 'APPOINTMENT_CREATED'].includes(status)) {
+      return res.json({ bookingRef, status: status.toLowerCase() });
     }
 
-    const status = String(hold.status || '').trim().toUpperCase();
-    if (status === 'PAID' || status === 'APPROVAL_PENDING' || status === 'APPOINTMENT_CREATED') {
-      return res.json({ bookingRef, status: status.toLowerCase() });
+    if (sharedBookingEnabled()) {
+      reservationRefForCleanup = hold.shared_reservation_ref ? String(hold.shared_reservation_ref) : null;
+      if (!reservationRefForCleanup) return res.status(409).json({ message: 'This legacy hold has no shared reservation. Start a new booking.' });
+      const reservation = await getReservation(reservationRefForCleanup, req.auth?.id);
+      if (!reservation || reservation.status !== 'HELD' || !reservation.expires_at || new Date(reservation.expires_at).getTime() <= Date.now()) {
+        await releaseVideoHoldReservation(reservationRefForCleanup, req.auth?.id, bookingRef, 'EXPIRED');
+        return res.status(409).json({ message: 'Shared slot reservation expired. Refresh availability and choose another time.' });
+      }
+    }
+
+    const expiresAt = hold?.expires_at ? new Date(hold.expires_at) : null;
+    if (expiresAt && expiresAt.getTime() < Date.now() && status === 'HOLD') {
+      await prisma.$executeRaw(Prisma.sql`UPDATE video_booking_holds SET status = 'EXPIRED', updated_at = now() WHERE booking_ref = ${bookingRef}`);
+      if (sharedBookingEnabled() && hold.shared_reservation_ref) {
+        await releaseVideoHoldReservation(String(hold.shared_reservation_ref), req.auth?.id, bookingRef, 'EXPIRED');
+      }
+      return res.status(409).json({ message: 'Hold expired.' });
     }
 
     const amount = Number(hold.amount || 0);
@@ -742,7 +863,10 @@ router.post('/checkout', requireRole(['patient']), async (req, res) => {
       cancelUrl,
       metadata: { bookingRef }
     });
-    if (!id || !checkoutUrl) return res.status(500).json({ message: 'PayMongo did not return a checkout_url.' });
+    if (!id || !checkoutUrl) {
+      if (reservationRefForCleanup) await releaseVideoHoldReservation(reservationRefForCleanup, req.auth?.id, bookingRef);
+      return res.status(500).json({ message: 'PayMongo did not return a checkout_url.' });
+    }
 
     await prisma.$executeRaw(
       Prisma.sql`
@@ -755,9 +879,14 @@ router.post('/checkout', requireRole(['patient']), async (req, res) => {
       `
     );
 
+    reservationRefForCleanup = null;
     res.json({ bookingRef, checkoutUrl, checkoutSessionId: id });
   } catch (e) {
-    res.status(400).json({ message: e.message || 'Failed to create checkout.' });
+    if (reservationRefForCleanup) {
+      const bookingRef = String(req.body?.bookingRef || '').trim();
+      await releaseVideoHoldReservation(reservationRefForCleanup, req.auth?.id, bookingRef);
+    }
+    res.status(Number(e?.statusCode) || 400).json({ message: e.message || 'Failed to create checkout.' });
   }
 });
 
@@ -767,7 +896,7 @@ router.get('/holds/:ref', requireRole(['patient']), async (req, res) => {
     if (!bookingRef) return res.status(400).json({ message: 'Invalid ref.' });
     const rows = await prisma.$queryRaw(
       Prisma.sql`
-        SELECT booking_ref, doctor_name, specialization, service_type, start_at, end_at, status, expires_at, appointment_id, paymongo_checkout_url
+        SELECT booking_ref, patient_id, doctor_name, specialization, service_type, start_at, end_at, status, expires_at, appointment_id, paymongo_checkout_url${sharedBookingEnabled() ? Prisma.sql`, shared_reservation_ref` : Prisma.empty}
         FROM video_booking_holds
         WHERE booking_ref = ${bookingRef}
         LIMIT 1
@@ -775,6 +904,12 @@ router.get('/holds/:ref', requireRole(['patient']), async (req, res) => {
     );
     const hold = Array.isArray(rows) ? rows[0] : null;
     if (!hold) return res.status(404).json({ message: 'Not found.' });
+    if (sharedBookingEnabled() && String(hold.patient_id || '') !== String(req.auth?.id || '')) {
+      return res.status(404).json({ message: 'Not found.' });
+    }
+    const reservation = sharedBookingEnabled() && hold.shared_reservation_ref
+      ? await getReservation(String(hold.shared_reservation_ref), req.auth?.id)
+      : null;
     res.json({
       bookingRef: hold.booking_ref,
       doctorName: hold.doctor_name || null,
@@ -785,7 +920,11 @@ router.get('/holds/:ref', requireRole(['patient']), async (req, res) => {
       status: String(hold.status || '').toLowerCase(),
       expiresAt: hold.expires_at ? new Date(hold.expires_at).toISOString() : null,
       appointmentId: hold.appointment_id ? String(hold.appointment_id) : null,
-      checkoutUrl: hold.paymongo_checkout_url || null
+      checkoutUrl: hold.paymongo_checkout_url || null,
+      ...(sharedBookingEnabled() ? {
+        reservationRef: hold.shared_reservation_ref ? String(hold.shared_reservation_ref) : null,
+        reservationStatus: reservation?.status ? String(reservation.status).toLowerCase() : null
+      } : {})
     });
   } catch (e) {
     res.status(500).json({ message: 'Server error' });
@@ -913,7 +1052,7 @@ router.post('/paymongo/webhook', async (req, res) => {
       Prisma.sql`
         SELECT booking_ref, patient_id, patient_email, patient_name, doctor_name, doctor_id, specialization, service_type,
                start_at, end_at, slot_date, slot_time, status, expires_at, amount, currency, appointment_id,
-               approval_request_id, paymongo_event_id
+               approval_request_id, paymongo_event_id${sharedBookingEnabled() ? Prisma.sql`, shared_reservation_ref` : Prisma.empty}
         FROM video_booking_holds
         WHERE booking_ref = ${String(bookingRef)}
         LIMIT 1
@@ -923,13 +1062,17 @@ router.post('/paymongo/webhook', async (req, res) => {
     if (!hold) return res.json({ ok: true });
     if (hold.paymongo_event_id && String(hold.paymongo_event_id) === String(eventId)) return res.json({ ok: true });
 
+    const isPaidEvent = ['checkout_session.payment.paid', 'payment.paid'].includes(String(type).toLowerCase());
     const expiresAt = hold?.expires_at ? new Date(hold.expires_at) : null;
-    if (expiresAt && expiresAt.getTime() < Date.now() && String(hold.status || '').toUpperCase() === 'HOLD') {
+    if ((!sharedBookingEnabled() || !isPaidEvent) && expiresAt && expiresAt.getTime() < Date.now() && String(hold.status || '').toUpperCase() === 'HOLD') {
       await prisma.$executeRaw(Prisma.sql`UPDATE video_booking_holds SET status = 'EXPIRED', updated_at = now() WHERE booking_ref = ${String(bookingRef)}`);
+      if (sharedBookingEnabled() && hold.shared_reservation_ref) {
+        await releaseReservation({ reservationRef: String(hold.shared_reservation_ref), patientId: hold.patient_id }).catch(() => null);
+      }
       return res.json({ ok: true });
     }
 
-    if (String(type).toLowerCase() !== 'checkout_session.payment.paid' && String(type).toLowerCase() !== 'payment.paid') {
+    if (!isPaidEvent) {
       if (String(type).toLowerCase().includes('failed')) {
         await prisma.$executeRaw(
           Prisma.sql`
@@ -940,8 +1083,40 @@ router.post('/paymongo/webhook', async (req, res) => {
             WHERE booking_ref = ${String(bookingRef)}
           `
         );
+        if (sharedBookingEnabled() && hold.shared_reservation_ref) {
+          await releaseReservation({ reservationRef: String(hold.shared_reservation_ref), patientId: hold.patient_id }).catch(() => null);
+        }
       }
       return res.json({ ok: true });
+    }
+
+    if (sharedBookingEnabled()) {
+      if (!hold.shared_reservation_ref) {
+        await prisma.$executeRaw(Prisma.sql`
+          UPDATE video_booking_holds
+          SET status = 'UNLINKED_PAYMENT_REVIEW', paymongo_event_id = ${eventId},
+              paymongo_payment_id = ${paymentId}, updated_at = now()
+          WHERE booking_ref = ${String(bookingRef)}
+        `);
+        return res.json({ ok: true, reservationReviewRequired: true });
+      }
+      const confirmed = await confirmReservationPayment({
+        reservationRef: String(hold.shared_reservation_ref),
+        paymentId: paymentId || checkoutId || bookingRef,
+        paymentEventId: eventId,
+        amount: hold.amount,
+        currency: hold.currency || 'PHP',
+        paidAt: new Date().toISOString()
+      });
+      if (!confirmed || confirmed.status === 'PAYMENT_RECEIVED_LATE') {
+        await prisma.$executeRaw(Prisma.sql`
+          UPDATE video_booking_holds
+          SET status = 'PAYMENT_RECEIVED_LATE', paymongo_event_id = ${eventId},
+              paymongo_payment_id = ${paymentId}, updated_at = now()
+          WHERE booking_ref = ${String(bookingRef)}
+        `);
+        return res.json({ ok: true, refundReviewRequired: true });
+      }
     }
 
     if (hold.appointment_id) {
