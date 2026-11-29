@@ -9,6 +9,11 @@ const { Client } = require('pg');
 
 const MIGRATION_DIRECTORY = path.join(__dirname, '..', 'prisma');
 const MIGRATION_PATTERN = /^manual_migration_[a-z0-9_]+\.sql$/i;
+// Shared booking needs an explicit, reviewed apply after the base schema is
+// bootstrapped. Keep it out of automatic prestart/bootstrap migration runs.
+const MANUAL_ONLY_MIGRATIONS = new Set([
+  'manual_migration_shared_doctor_booking.sql'
+]);
 // Versioned once when moving away from the old session-scoped lock. A session
 // lock can survive client release when DATABASE_URL points at a transaction
 // pooler. Transaction locks are always released by COMMIT/ROLLBACK.
@@ -17,7 +22,10 @@ const LOCK_KEY = 2077461108;
 function migrationFiles() {
   return fs.readdirSync(MIGRATION_DIRECTORY)
     .filter((name) => MIGRATION_PATTERN.test(name))
-    .sort((left, right) => left.localeCompare(right));
+    // Use code-point ordering so a base migration such as
+    // `assistant_knowledge.sql` runs before its suffixed follow-up
+    // `assistant_knowledge_governance.sql` on every host locale.
+    .sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
 }
 
 function checksum(sql) {
@@ -82,7 +90,7 @@ async function bootstrapSchema({ strict = process.env.SCHEMA_BOOTSTRAP_STRICT ==
       const fullPath = path.join(MIGRATION_DIRECTORY, filename);
       const sql = fs.readFileSync(fullPath, 'utf8').trim();
       if (!sql) continue;
-      if (!isSafeAutomaticMigration(sql)) {
+      if (MANUAL_ONLY_MIGRATIONS.has(filename) || !isSafeAutomaticMigration(sql)) {
         manual.push(filename);
         console.warn(`[Schema bootstrap] Manual review required; not auto-applied: ${filename}`);
         continue;

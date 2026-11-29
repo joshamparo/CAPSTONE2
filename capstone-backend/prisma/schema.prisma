@@ -7,7 +7,10 @@ generator client {
 datasource db {
   provider  = "postgresql"
   url       = env("DATABASE_URL")
-  schemas   = ["public", "auth"]
+  // Keep Prisma schema management scoped to application tables. Supabase owns
+  // the auth schema and its schema_migrations table; including auth here makes
+  // `prisma db push` propose dropping that populated system table.
+  schemas   = ["public"]
 }
 
 model activity_logs {
