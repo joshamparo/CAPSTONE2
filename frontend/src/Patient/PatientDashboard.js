@@ -530,7 +530,8 @@ function PatientDashboard() {
     try {
       // The backend returns the room persisted by the doctor start action.
       // Patients must not create a separate room directly from the browser.
-      const data = await fetchJson(`/api/appointments/${encodeURIComponent(String(apt.id))}/video/join`, {
+      const sourceTable = String(apt?.sourceTable || apt?.source_table || 'appointments').trim() || 'appointments';
+      const data = await fetchJson(`/api/appointments/${encodeURIComponent(String(apt.id))}/video/join?sourceTable=${encodeURIComponent(sourceTable)}`, {
         apiBase: API_BASE,
         headers: { ...getAuthHeaders() }
       });

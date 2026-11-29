@@ -938,6 +938,56 @@ async function resolveCanonicalVideoAppointment(apt) {
         || apt;
 }
 
+const VIDEO_APPOINTMENT_SOURCE_TABLES = new Set(['appointments', 'appointment_approval_requests', 'video_booking_holds']);
+
+async function resolveVideoAppointmentRecord(idRaw, requestedSourceTable = '') {
+    const id = BigInt(idRaw);
+    const sourceTable = String(requestedSourceTable || '').trim().toLowerCase();
+    if (sourceTable && !VIDEO_APPOINTMENT_SOURCE_TABLES.has(sourceTable)) {
+        throw new Error('Unsupported video appointment source. Use appointments, appointment_approval_requests, or video_booking_holds.');
+    }
+
+    if (!sourceTable || sourceTable === 'appointments') {
+        const appointment = await prisma.appointments.findUnique({ where: { id } });
+        if (appointment || sourceTable === 'appointments') return appointment;
+    }
+
+    let linkedAppointmentId = null;
+    if (!sourceTable || sourceTable === 'video_booking_holds') {
+        const rows = await prisma.$queryRaw`
+            SELECT appointment_id
+            FROM video_booking_holds
+            WHERE id = ${id}
+            LIMIT 1
+        `.catch(() => []);
+        linkedAppointmentId = Array.isArray(rows) ? rows[0]?.appointment_id : null;
+    }
+
+    if ((!linkedAppointmentId && (!sourceTable || sourceTable === 'appointment_approval_requests'))
+        || sourceTable === 'appointment_approval_requests') {
+        const rows = await prisma.$queryRaw`
+            SELECT appointment_id, booking_ref
+            FROM appointment_approval_requests
+            WHERE id = ${id}
+            LIMIT 1
+        `.catch(() => []);
+        const request = Array.isArray(rows) ? rows[0] : null;
+        linkedAppointmentId = request?.appointment_id || linkedAppointmentId;
+        if (!linkedAppointmentId && request?.booking_ref) {
+            const holdRows = await prisma.$queryRaw`
+                SELECT appointment_id
+                FROM video_booking_holds
+                WHERE booking_ref = ${String(request.booking_ref)}
+                LIMIT 1
+            `.catch(() => []);
+            linkedAppointmentId = Array.isArray(holdRows) ? holdRows[0]?.appointment_id : null;
+        }
+    }
+
+    if (!linkedAppointmentId) return null;
+    return prisma.appointments.findUnique({ where: { id: BigInt(linkedAppointmentId) } });
+}
+
 function inferSpecializationFromVideoReason(reason) {
     const raw = String(reason || '').trim();
     if (!raw) return '';
@@ -2737,14 +2787,8 @@ router.post('/:id/video/start', requireRole(['doctor', 'physical_therapist']), a
         });
         // #endregion
 
-        let apt = await prisma.appointments.findUnique({ where: { id } });
-        if (!apt) {
-            // Fallback: Check if the provided ID is actually a video_booking_holds ID
-            const hold = await prisma.$queryRaw`SELECT appointment_id FROM video_booking_holds WHERE id = ${id}`.catch(()=>[]);
-            if (hold && hold.length > 0 && hold[0].appointment_id) {
-                apt = await prisma.appointments.findUnique({ where: { id: hold[0].appointment_id } });
-            }
-        }
+        const requestedSourceTable = req.body?.sourceTable || req.query?.sourceTable || '';
+        let apt = await resolveVideoAppointmentRecord(idRaw, requestedSourceTable);
 
         apt = await resolveCanonicalVideoAppointment(apt);
 
@@ -2908,7 +2952,7 @@ router.post('/:id/video/start', requireRole(['doctor', 'physical_therapist']), a
             });
             // #endregion
             await logAppointmentActivity(req, resolvedAppointmentIdRaw, 'Video Call Started', 'Doctor started the video consultation.');
-            return res.json({ roomId: toClientRoomId(started.meeting_room_id), canonicalRoomId: started.meeting_room_id, url, startedAt: started.meeting_started_at });
+            return res.json({ appointmentId: resolvedAppointmentIdRaw, sourceTable: 'appointments', roomId: toClientRoomId(started.meeting_room_id), canonicalRoomId: started.meeting_room_id, url, startedAt: started.meeting_started_at });
         }
 
         // Once a secure room has been exposed to either client it is immutable
@@ -2956,7 +3000,7 @@ router.post('/:id/video/start', requireRole(['doctor', 'physical_therapist']), a
             });
             // #endregion
             await logAppointmentActivity(req, resolvedAppointmentIdRaw, 'Video Call Started', 'Doctor started the video consultation.');
-            return res.json({ roomId: toClientRoomId(updated.meeting_room_id), canonicalRoomId: updated.meeting_room_id, url, startedAt: updated.meeting_started_at });
+            return res.json({ appointmentId: resolvedAppointmentIdRaw, sourceTable: 'appointments', roomId: toClientRoomId(updated.meeting_room_id), canonicalRoomId: updated.meeting_room_id, url, startedAt: updated.meeting_started_at });
         }
 
         const url = buildJitsiUrl(apt.meeting_room_id, doctorName, {
@@ -2978,7 +3022,7 @@ router.post('/:id/video/start', requireRole(['doctor', 'physical_therapist']), a
         });
         // #endregion
         await logAppointmentActivity(req, resolvedAppointmentIdRaw, 'Video Call Started', 'Doctor started the video consultation.');
-        res.json({ roomId: toClientRoomId(apt.meeting_room_id), canonicalRoomId: apt.meeting_room_id, url, startedAt: apt.meeting_started_at });
+        res.json({ appointmentId: resolvedAppointmentIdRaw, sourceTable: 'appointments', roomId: toClientRoomId(apt.meeting_room_id), canonicalRoomId: apt.meeting_room_id, url, startedAt: apt.meeting_started_at });
     } catch (err) {
         res.status(400).json({ message: err.message });
     }
@@ -3007,13 +3051,8 @@ router.get('/:id/video/join', requireRole(['patient', 'doctor', 'physical_therap
         });
         // #endregion
 
-        let apt = await prisma.appointments.findUnique({ where: { id } });
-        if (!apt) {
-            const hold = await prisma.$queryRaw`SELECT appointment_id FROM video_booking_holds WHERE id = ${id}`.catch(()=>[]);
-            if (hold && hold.length > 0 && hold[0].appointment_id) {
-                apt = await prisma.appointments.findUnique({ where: { id: hold[0].appointment_id } });
-            }
-        }
+        const requestedSourceTable = req.query?.sourceTable || '';
+        let apt = await resolveVideoAppointmentRecord(idRaw, requestedSourceTable);
         apt = await resolveCanonicalVideoAppointment(apt);
         
         if (!apt) return res.status(404).json({ message: 'Appointment not found.' });
@@ -3092,7 +3131,7 @@ router.get('/:id/video/join', requireRole(['patient', 'doctor', 'physical_therap
                 data: { appointmentId: idRaw, role, roomId, url, name: name || null }
             });
             // #endregion
-            return res.json({ roomId: toClientRoomId(roomId), canonicalRoomId: roomId, url, startedAt });
+            return res.json({ appointmentId: String(apt.id), sourceTable: 'appointments', roomId: toClientRoomId(roomId), canonicalRoomId: roomId, url, startedAt });
         }
 
         if (role === 'patient') {
@@ -3120,7 +3159,7 @@ router.get('/:id/video/join', requireRole(['patient', 'doctor', 'physical_therap
                 data: { appointmentId: idRaw, role: 'patient', roomId, url, email: email || null }
             });
             // #endregion
-            return res.json({ roomId: toClientRoomId(roomId), canonicalRoomId: roomId, url, startedAt });
+            return res.json({ appointmentId: String(apt.id), sourceTable: 'appointments', roomId: toClientRoomId(roomId), canonicalRoomId: roomId, url, startedAt });
         }
 
         res.status(403).json({ message: 'Forbidden' });

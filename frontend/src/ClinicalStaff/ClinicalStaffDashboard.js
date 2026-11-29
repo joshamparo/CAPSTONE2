@@ -342,6 +342,7 @@ export default function ClinicalStaffDashboard({ forcedRole }) {
   const startVideoConsultation = async (appointment) => {
     if (!appointment?.id) return;
     const appointmentId = String(appointment.id);
+    const sourceTable = String(appointment?.sourceTable || appointment?.source_table || 'appointments').trim() || 'appointments';
     if (videoActionId === appointmentId) return;
     setVideoActionId(appointmentId);
     setVideoActionError('');
@@ -350,7 +351,7 @@ export default function ClinicalStaffDashboard({ forcedRole }) {
         apiBase: API_BASE,
         method: 'POST',
         headers: { ...buildJsonAuthHeaders(user), 'x-user-role': role },
-        body: JSON.stringify({ action: 'start', sourceTable: 'appointments' })
+        body: JSON.stringify({ action: 'start', sourceTable })
       });
       // Providers and patients must resolve the room through one authoritative
       // read after Start. This avoids opening a stale response if the mobile
@@ -359,7 +360,7 @@ export default function ClinicalStaffDashboard({ forcedRole }) {
       let data = null;
       while (!data) {
         try {
-          data = await fetchJson(`/api/appointments/${encodeURIComponent(String(appointment.id))}/video/join?_=${Date.now()}`, {
+          data = await fetchJson(`/api/appointments/${encodeURIComponent(String(appointment.id))}/video/join?_=${Date.now()}&sourceTable=${encodeURIComponent(sourceTable)}`, {
             apiBase: API_BASE,
             headers: { ...buildJsonAuthHeaders(user), 'x-user-role': role },
             cache: 'no-store'
@@ -391,7 +392,7 @@ export default function ClinicalStaffDashboard({ forcedRole }) {
           await new Promise((resolve) => setTimeout(resolve, 2000));
           if (videoRoomSyncTokenRef.current !== syncToken) return;
           try {
-            const latest = await fetchJson(`/api/appointments/${encodeURIComponent(String(appointment.id))}/video/join?_=${Date.now()}`, {
+            const latest = await fetchJson(`/api/appointments/${encodeURIComponent(String(appointment.id))}/video/join?_=${Date.now()}&sourceTable=${encodeURIComponent(sourceTable)}`, {
               apiBase: API_BASE,
               headers: { ...buildJsonAuthHeaders(user), 'x-user-role': role },
               cache: 'no-store'

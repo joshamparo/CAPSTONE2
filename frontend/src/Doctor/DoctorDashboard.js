@@ -1020,7 +1020,7 @@ function DoctorDashboard() {
     setVideoModalOpen(true);
   };
 
-  const reconcileVideoRoomAfterStart = async (appointmentId, initialRoom) => {
+  const reconcileVideoRoomAfterStart = async (appointmentId, initialRoom, sourceTable = 'appointments') => {
     const token = ++videoRoomSyncTokenRef.current;
     const roomName = (value) => {
       try { return decodeURIComponent(new URL(value).pathname.replace(/^\/+|\/+$/g, '')); }
@@ -1032,7 +1032,7 @@ function DoctorDashboard() {
       await new Promise((resolve) => setTimeout(resolve, 2000));
       if (videoRoomSyncTokenRef.current !== token) return;
       try {
-        const latest = await fetchJson(`/api/appointments/${encodeURIComponent(String(appointmentId))}/video/join?_=${Date.now()}`, {
+        const latest = await fetchJson(`/api/appointments/${encodeURIComponent(String(appointmentId))}/video/join?_=${Date.now()}&sourceTable=${encodeURIComponent(sourceTable)}`, {
           apiBase: API_BASE,
           headers: { ...authHeaders },
           cache: 'no-store'
@@ -1086,7 +1086,7 @@ function DoctorDashboard() {
       let data = null;
       while (!data) {
         try {
-          data = await fetchJson(`/api/appointments/${encodeURIComponent(String(apt.id))}/video/join?_=${Date.now()}`, {
+          data = await fetchJson(`/api/appointments/${encodeURIComponent(String(apt.id))}/video/join?_=${Date.now()}&sourceTable=${encodeURIComponent(sourceTable)}`, {
             apiBase: API_BASE,
             headers: { ...authHeaders },
             cache: 'no-store'
@@ -1127,7 +1127,7 @@ function DoctorDashboard() {
       // #endregion
 
       openVideoMeeting(meetingUrl, `Video Consultation • ${apt.firstName || ''} ${apt.lastName || ''}`.trim());
-      void reconcileVideoRoomAfterStart(apt.id, data?.roomId || data?.canonicalRoomId || meetingUrl);
+      void reconcileVideoRoomAfterStart(apt.id, data?.roomId || data?.canonicalRoomId || meetingUrl, sourceTable);
     } catch (e) {
       // #region debug-point C:web-start-error
       reportVideoRoomDebug({

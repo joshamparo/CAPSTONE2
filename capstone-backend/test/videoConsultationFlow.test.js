@@ -34,6 +34,18 @@ test('provider and patient clients converge on the backend-owned video room', ()
   assert.doesNotMatch(patientSource, /makeRoomId|create.*meeting.*room/i);
 });
 
+test('video start and join resolve the same explicit source table to a canonical appointment', () => {
+  assert.match(appointmentSource, /async function resolveVideoAppointmentRecord\(idRaw, requestedSourceTable = ''\)/);
+  for (const sourceTable of ['appointments', 'appointment_approval_requests', 'video_booking_holds']) {
+    assert.ok(appointmentSource.includes(`'${sourceTable}'`));
+  }
+  assert.match(appointmentSource, /req\.body\?\.sourceTable \|\| req\.query\?\.sourceTable/);
+  assert.match(appointmentSource, /req\.query\?\.sourceTable \|\| ''/);
+  assert.match(appointmentSource, /appointmentId: resolvedAppointmentIdRaw, sourceTable: 'appointments'/);
+  assert.match(appointmentSource, /appointmentId: String\(apt\.id\), sourceTable: 'appointments'/);
+  assert.match(patientSource, /video\/join\?sourceTable=\$\{encodeURIComponent\(sourceTable\)\}/);
+});
+
 test('provider start enters the shared room without stopping on Jitsi prejoin', () => {
   assert.match(embeddedJitsiSource, /prejoinConfig:\s*\{ enabled: false \}/);
   assert.match(embeddedJitsiSource, /prejoinPageEnabled:\s*false/);
