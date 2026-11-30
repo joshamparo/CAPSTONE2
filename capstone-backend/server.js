@@ -268,6 +268,7 @@ app.use(async (req, res, next) => {
 
 // Routes
 const staffRoutes = require('./routes/staff');
+const patientAuthRoutes = require('./routes/patientAuth');
 const activityLogRoutes = require('./routes/activityLogs');
 const adminLogRoutes = require('./routes/adminLog');
 const patientRoutes = require('./routes/patients');
@@ -305,6 +306,7 @@ const doctorChatRoutes = require('./routes/doctorChat');
 const emailRoutes = require('./routes/email');
 
 app.use('/api/staff', staffRoutes);
+app.use('/api/patient-auth', patientAuthRoutes);
 app.use('/api/activity-logs', activityLogRoutes);
 app.use('/api/admin-log', adminLogRoutes);
 app.use('/api/patients', patientRoutes);
