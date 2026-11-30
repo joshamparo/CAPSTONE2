@@ -1,7 +1,7 @@
 import MedicalFileLink from '../components/MedicalFileLink';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { AlertCircle, Calendar, CheckCircle2, FileText, LogOut, Search, Plus, Trash2, Printer, User, ClipboardCheck, X, Menu, RotateCw, MessageSquare, Send, Check, Ban, CornerUpRight, ChevronLeft, ChevronRight, Video, Activity, Stethoscope, HeartPulse, Thermometer, Droplets, Wind, AlertTriangle, BriefcaseMedical, Save, ChevronUp, ChevronDown, Mail, Briefcase, Phone, Key, Shield, Eye, EyeOff, Maximize2, Paperclip, Pin, MoreHorizontal, Download, Image as ImageIcon, File, Video as VideoIcon, ArrowDown, Bell, Copy, AtSign, Reply, Clock, Sparkles, Bed } from 'lucide-react';
+import { AlertCircle, Calendar, CheckCircle2, FileText, LogOut, Search, Plus, Trash2, Printer, User, ClipboardCheck, X, Menu, RotateCw, MessageSquare, Send, Check, Ban, CornerUpRight, ChevronLeft, ChevronRight, Video, Activity, Stethoscope, HeartPulse, Thermometer, Droplets, Wind, AlertTriangle, BriefcaseMedical, Save, ChevronUp, ChevronDown, Mail, Briefcase, Phone, Key, Shield, Eye, EyeOff, Maximize2, Paperclip, Pin, MoreHorizontal, Download, Image as ImageIcon, File, Video as VideoIcon, ArrowDown, Bell, Copy, AtSign, Reply, Clock, Sparkles, Bed, ExternalLink, Camera } from 'lucide-react';
 import './DoctorDashboard.css';
 import AccountHeaderActions from '../components/AccountHeaderActions';
 import EmbeddedJitsiMeeting from '../components/EmbeddedJitsiMeeting';
@@ -6776,8 +6776,7 @@ function DoctorDashboard() {
 
         {videoModalOpen && (
           <div
-            className="doc-modal-overlay"
-            style={{ padding: 'clamp(6px, 1vh, 14px)' }}
+            className="doc-modal-overlay doc-video-modal-overlay"
             onClick={() => {
               setVideoModalOpen(false);
               setVideoMeetingUrl('');
@@ -6785,60 +6784,63 @@ function DoctorDashboard() {
             }}
           >
             <div
-              className="doc-modal-card"
+              className="doc-modal-card doc-video-modal-card"
               onClick={(e) => e.stopPropagation()}
-              style={{ width: 'min(1780px, 98vw)', height: '98vh', maxHeight: '98vh', display: 'flex', flexDirection: 'column' }}
+              role="dialog"
+              aria-modal="true"
+              aria-label={videoMeetingTitle || 'Video Consultation'}
             >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexShrink: 0 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                  <div className="doc-modal-title" style={{ margin: 0 }}>
+              <div className="doc-video-modal-header">
+                <div className="doc-video-modal-heading">
+                  <div className="doc-modal-title doc-video-modal-title">
                     {videoMeetingTitle || 'Video Consultation'}
                   </div>
+                  <span className="doc-video-live-label"><span /> Live consultation</span>
+                </div>
+                <div className="doc-video-modal-actions">
                   <button
                     type="button"
-                    className="doc-icon-btn"
-                    style={{ background: '#ecfeff', color: '#155e75', borderColor: 'rgba(21,94,117,0.18)', padding: '6px 10px', fontSize: '12px', fontWeight: 700 }}
+                    className="doc-video-tool-btn doc-video-fullscreen-btn"
                     onClick={() => {
                       const wrap = document.getElementById('doctor-video-wrapper');
                       if (wrap && wrap.requestFullscreen) wrap.requestFullscreen().catch(() => {});
                     }}
                     title="Enter Fullscreen (FHD video view)"
                   >
-                    <Maximize2 size={14} style={{ display: 'inline-block', verticalAlign: '-2px', marginRight: 4 }} /> Fullscreen
+                    <Maximize2 size={16} /> <span>Fullscreen</span>
                   </button>
                   <button
                     type="button"
-                    className="doc-icon-btn"
-                    style={{ background: '#e0f2fe', color: '#0369a1', borderColor: 'rgba(3,105,161,0.2)', padding: '6px 10px', fontSize: '12px', fontWeight: 700 }}
-                    onClick={() => window.open(videoMeetingUrl, '_blank')}
+                    className="doc-video-tool-btn"
+                    onClick={() => window.open(videoMeetingUrl, '_blank', 'noopener,noreferrer')}
                     title="Troubleshooting: Open in new tab"
                   >
-                    Open in New Tab
+                    <ExternalLink size={16} /> <span>Open in new tab</span>
                   </button>
                   <button
                     type="button"
-                    className="doc-icon-btn"
-                    style={{ background: '#fef2f2', color: '#dc2626', borderColor: 'rgba(220,38,38,0.2)', padding: '6px 10px', fontSize: '12px', fontWeight: 700 }}
+                    className="doc-video-tool-btn"
                     onClick={() => window.open('https://test.webrtc.org/', '_blank')}
                     title="Test Camera/Mic Hardware"
                   >
-                    Test Hardware
+                    <Camera size={16} /> <span>Test devices</span>
                   </button>
                 </div>
                 <button
                   type="button"
-                  className="doc-icon-btn"
+                  className="doc-video-close-btn"
                   onClick={() => {
                     setVideoModalOpen(false);
                     setVideoMeetingUrl('');
                     setVideoMeetingTitle('');
                   }}
                   title="Close"
+                  aria-label="Close video consultation"
                 >
                   <X size={16} />
                 </button>
               </div>
-              <div id="doctor-video-wrapper" style={{ flex: 1, marginTop: 8, borderRadius: 12, overflow: 'hidden', border: '1px solid #e2e8f0', minHeight: 0 }}>
+              <div id="doctor-video-wrapper" className="doc-video-call-frame">
                 {(() => {
                   const url = String(videoMeetingUrl || '').trim();
                   const looksValid = /^https?:\/\//i.test(url) && /[a-z0-9\-]+\.[a-z]{2,}/i.test(url);
