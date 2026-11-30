@@ -126,7 +126,7 @@ function getPanelMeta(pathname) {
 
 function initialGreeting(role, pathname) {
   if (role === 'public' || pathname === '/') {
-    return `Hello! I’m your Pascualinga Assistant. I can help you with hospital info, services, location, or explain how our whole system works. Magtanong ka lang!`;
+    return `Hello! I’m your Pascualinga Assistant. I can help with public hospital information like services, location, contact details, and visitor guidance. Magtanong ka lang!`;
   }
   return `Hello! I’m your ${ROLE_LABELS[role] || 'User'} Assistant. I can guide you through your current dashboard and specific tasks. Ano ang matutulong ko?`;
 }

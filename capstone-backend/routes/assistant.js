@@ -900,7 +900,7 @@ function publicFallbackReply(preferredLanguage = 'english') {
 function detectAppointmentIntent(normalized) {
   if (!normalized) return '';
   if (
-    /(magpa.?appoint|appointment|reservation|paki.?sched|sched|magpa schedule|magparehistro|paki.?book|pa.?book|online.?sched|book.?sched|appt|appointment.?today|appointment.?tomorrow|walk in|walk.?in|pa.?walk.?in|bukas.*pedia|bukas.*consult|eskuwelahan|schedule.*ng.*consult)\b/i.test(normalized)
+    /(magpa.?appoint|appointment|reservation|paki.?sched|sched|magpa schedule|magparehistro|paki.?book|pa.?book|online.?sched|book.?sched|appt|appointment.?today|appointment.?tomorrow|walk in|walk.?in|pa.?walk.?in|bukas.*pedia|bukas.*consult|eskuwelahan|schedule.*ng.*consult|magpatingin|magpa.?check.?up|magpa.?consult|book.*(doctor|consult|appointment)|consultation appointment)\b/i.test(normalized)
   ) {
     return 'appointment_booking';
   }
@@ -1077,15 +1077,15 @@ function detectPublicIntent(normalized) {
   }
 
   if (
-    (normalized.includes('emergency') || normalized.includes('urgent')) &&
-    (normalized.includes('contact') || normalized.includes('number') || normalized.includes('phone') || normalized.includes('call'))
+    /(emergency|urgent|hotline)/i.test(normalized) &&
+    /(contact|number|phone|call|hotline|tumawag|numero|tawag)/i.test(normalized)
   ) {
     return 'what is the emergency contact number?';
   }
 
   if (
-    (normalized.includes('visiting') || normalized.includes('visit')) &&
-    (normalized.includes('hour') || normalized.includes('time') || normalized.includes('schedule'))
+    /(visiting|visit|bisita|bumisita|pagbisita)/i.test(normalized) &&
+    /(hour|time|schedule|oras|kailan|anong oras)/i.test(normalized)
   ) {
     return 'what are your visiting hours?';
   }
@@ -1095,15 +1095,15 @@ function detectPublicIntent(normalized) {
   }
 
   if (
-    (/(contact|reach|email|phone|telepono|tawag|number)/.test(normalized)) &&
-    (/(hospital|pascual|email|phone|telepono|tawag|number)/.test(normalized))
+    (/(contact|reach|email|phone|telepono|tawag|tumawag|number|numero|kontak)/.test(normalized)) &&
+    (/(hospital|ospital|pascual|email|phone|telepono|tawag|tumawag|number|numero)/.test(normalized))
   ) {
     return 'how can i contact the hospital?';
   }
 
   if (
-    (normalized.includes('private') || normalized.includes('public') || normalized.includes('kind of hospital') || normalized.includes('type of hospital')) &&
-    normalized.includes('hospital')
+    /(private|public|kind of hospital|type of hospital|pribado|pampubliko)/.test(normalized) &&
+    /(hospital|ospital)/.test(normalized)
   ) {
     return 'is the hospital private or public?';
   }
@@ -1138,28 +1138,28 @@ function detectPublicIntent(normalized) {
 
   if (
     normalized.includes('mission') &&
-    (normalized.includes('hospital') || normalized.includes('pascual'))
+    /(hospital|pascual|ospital)/.test(normalized)
   ) {
     return 'what is the hospital mission?';
   }
 
   if (
     normalized.includes('vision') &&
-    (normalized.includes('hospital') || normalized.includes('pascual'))
+    /(hospital|pascual|ospital)/.test(normalized)
   ) {
     return 'what is the hospital vision?';
   }
 
   if (
     normalized.includes('core values') ||
-    (normalized.includes('values') && (normalized.includes('hospital') || normalized.includes('pascual')))
+    (normalized.includes('values') && /(hospital|pascual|ospital)/.test(normalized))
   ) {
     return 'what are the hospital core values?';
   }
 
   if (
     (normalized.includes('emergency department') || normalized.includes('er') || normalized.includes('emergency room')) &&
-    (normalized.includes('open') || normalized.includes('24 7') || normalized.includes('24') || normalized.includes('available'))
+    (normalized.includes('open') || normalized.includes('24 7') || normalized.includes('24') || normalized.includes('available') || /\bbukas\b/.test(normalized))
   ) {
     return 'is the emergency department open 24/7?';
   }

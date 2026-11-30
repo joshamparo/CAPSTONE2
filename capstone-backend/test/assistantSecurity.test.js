@@ -169,6 +169,26 @@ test('capability and fallback replies follow the language of the question', asyn
   assert.match(unknownEnglishData.answer, /which module or screen/i);
 });
 
+test('public homepage assistant recognizes common Tagalog and Taglish hospital questions', async () => {
+  const cases = [
+    ['Anong oras puwedeng bumisita?', /does not list general patient visiting hours|hindi nakalista.*regular visiting hours/i, /0915 312 7144/],
+    ['Emergency hotline ng ospital?', /0915 312 7144/],
+    ['Pribado ba ang ospital?', /private hospital/i],
+    ['Ano ang mission ng ospital?', /committed to deliver optimum holistic patient care/i],
+    ['May pharmacy ba ang ospital?', /pharmacy support|pharmacy/i],
+    ['Paano magpa-check up?', /0915 312 7144|appointment|OPD/i]
+  ];
+
+  for (const [question, ...patterns] of cases) {
+    const response = await ask({ messages: [{ role: 'user', content: question }] });
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.equal(data.role, 'public');
+    assert.equal(data.source, 'knowledge', `Expected a grounded public answer for: ${question}`);
+    for (const pattern of patterns) assert.match(data.answer, pattern, `Unexpected answer for: ${question}`);
+  }
+});
+
 test('nurse assistant explains patient intake without confusing it with portal signup', async () => {
   const token = createSessionToken({ id: 'nurse-intake', email: 'nurse@example.com', role: 'nurse', sessionVersion: 0 });
   const cases = [
