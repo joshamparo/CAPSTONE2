@@ -588,9 +588,23 @@ const ROLE_QUICK_ANSWERS = {
     'what can this system do?': 'The system helps doctors manage patient queue work, records, orders, approvals, certificates, and related clinical coordination inside the authorized doctor dashboard.'
   },
   nurse: {
-    'how do i update patient records?': 'From the nurse-facing patient workflow, open the appropriate patient record and use the fields or sections allowed to nurses. Save only after checking that you are editing the correct patient.',
-    'how do i check ward tasks?': 'Use the nurse dashboard or ward-related area to review current tasks, then open the assigned patient or ward item before making updates.',
-    'what can this system do?': 'The system helps nurses with patient monitoring, ward-related workflows, and patient record support through the authorized nursing dashboard.'
+    'how do i register a patient?': 'For a walk-in or ER intake, use the nurse dashboard’s Register Walk-In Patient workflow when it is available to your department. Choose ER consultation or onsite consultation, search for an existing patient first to avoid duplicates, or enter the new patient’s required details. Continue through Clinical Intake for the main concern and triage, review the summary, then submit. This creates or routes a hospital patient record; it does not create a patient portal login. If you mean an online account, ask about patient account signup instead.',
+    'how do i register a walk in patient?': 'For a walk-in or ER intake, use the nurse dashboard’s Register Walk-In Patient workflow when it is available to your department. Choose ER consultation or onsite consultation, search for an existing patient first to avoid duplicates, or enter the new patient’s required details. Continue through Clinical Intake for the main concern and triage, review the summary, then submit. This creates or routes a hospital patient record; it does not create a patient portal login.',
+    'how do i register a patient account?': 'The nurse dashboard’s walk-in intake creates or routes a hospital patient record, not an online patient login. Patient portal signup is a separate patient-facing flow. Do you mean walk-in/ER intake or online account signup?',
+    'how do i find a patient?': 'Open Patient Records from the nurse dashboard and search the authorized list. Confirm the patient identity before opening or updating a record, and only use information needed for your assigned care workflow.',
+    'how do i update patient records?': 'Open Patient Records, find the correct patient, and use only the fields and actions available to your nurse role. Confirm the patient identity before saving. Some record fields are read-only or restricted to other roles.',
+    'how do i check appointments?': 'If Appointments is enabled for your nurse department, open it from the nurse dashboard to review the appointment list and the actions available to your role. If the section is missing, it may not be enabled for your department.',
+    'how do i record vitals?': 'If Vitals & Assessments is enabled for your department, open it, select the correct patient or visit, enter the measured values in the available fields, review them for accuracy, and save. Do not enter estimated values.',
+    'how do i create an order?': 'Open Orders if it is enabled for your nurse department, choose the available order type (such as labs, supplies, or medication where shown), select the correct patient, complete the required details, and submit through the visible workflow. Clinical decisions and restricted order types should follow your hospital protocol and role permissions.',
+    'how do i administer medication?': 'Medication administration actions appear only in nurse workflows where medication capability is enabled and an authorized medication request is available. Open the request, verify it against your hospital protocol, then record the appropriate status using the visible controls. The assistant cannot determine a dose or tell you whether a medication is clinically appropriate.',
+    'how do i assign a patient to a bed?': 'The nurse dashboard allows bed assignment only for authorized ER and Medicine nurse workflows. Open Ward / Room Overview, choose an available bed, select the patient, and confirm the assignment. If the assignment controls are not shown, ask an authorized administrator or follow your department’s process.',
+    'how do i discharge a patient?': 'Use the discharge action in Ward / Room Overview only if it is available to your authorized ER or Medicine nurse workflow. Confirm the correct patient and follow your hospital’s discharge procedure. If you do not see the action, your department or role may not have access.',
+    'how do i write a handover?': 'Open Schedules, then My Shifts, and use the shared handover area to review or save shift notes and acknowledge the latest handover. Keep notes limited to information appropriate for the authorized clinical workflow.',
+    'how do i create a task?': 'Open Schedules, then Tasks, to add or update a nursing task. Use the task board’s available status or handover actions to track work. If those sections are unavailable, they may not be enabled for your account.',
+    'how do i report an incident?': 'Open the Incidents area from the nurse dashboard, complete the incident form with the required operational details, review it, and submit. For an urgent safety event, follow the hospital’s immediate escalation procedure rather than relying on the chatbot.',
+    'how do i check approvals?': 'Open the nurse dashboard’s approval inbox when it is available to your department. Review the request and its details, then use only the response or status actions shown for your role. If the approval section is not visible, ask an authorized administrator or supervisor about access.',
+    'how do i check my schedule?': 'Open Schedules in the nurse dashboard, then choose Calendar to review scheduled items or My Shifts to review shift handover information. Appointments are a separate module and may depend on your department.',
+    'what can this system do?': 'Depending on your department and permissions, the nurse dashboard can provide Patient Records and may include walk-in/ER intake, appointments, vitals and assessments, clinical orders, medication administration, ward/room workflows, tasks, calendar, shifts and handover, incident reporting, and approval workflows. The modules shown depend on your nurse department; use the visible sidebar as the source of truth.'
   },
   pharmacist: {
     'how do i check prescriptions?': 'Use the pharmacist dashboard prescription or dispensing section to review active prescriptions, validate the details, and continue through the authorized dispensing workflow.',
@@ -1372,7 +1386,45 @@ function bestKnowledgeMatch(role, pathname, text) {
     }
   });
 
-  return best && best.score >= 4 ? best.entry : null;
+  // Keyword overlap alone is not enough to present a workflow as the answer.
+  // Generic entries such as "clinical workflows" otherwise beat an
+  // unresolved request just because both mention patients or records.
+  return best && best.score >= 8 ? best.entry : null;
+}
+
+function nurseWorkflowAnswer(normalized) {
+  if (!normalized) return '';
+  const pool = ROLE_QUICK_ANSWERS.nurse;
+  const hasPatient = /\b(patient|pasyente|record|records)\b/.test(normalized);
+  const asksAccount = /\b(account|login|log in|password|otp|portal|signup|sign up|online account)\b/.test(normalized);
+  const asksRegistration = /\b(register|registration|rehistro|rehistr(o|ar)|intake|walk in|walkin|er intake|add patient|new patient|create patient)\b/.test(normalized);
+
+  if (/\b(what can|what does|ano ang pwede|ano ang kaya|ano ginagawa).*(nurse|nurses|nursing|role|system|dashboard|here|dito)\b/.test(normalized)) return pool['what can this system do?'];
+
+  if ((hasPatient || asksAccount) && asksRegistration && asksAccount) return pool['how do i register a patient account?'];
+  if (hasPatient && asksRegistration) return pool['how do i register a patient?'];
+  if (asksAccount && /\b(patient|pasyente)\b/.test(normalized)) return pool['how do i register a patient account?'];
+  if (/\b(find|search|look up|locate|view|open|list|review|check|hanap|maghanap|hahanapin|saan.*patient|pasyente)\b/.test(normalized) && hasPatient && !asksRegistration) return pool['how do i find a patient?'];
+  if (/\b(update|edit|change|baguhin|i update|record|records)\b/.test(normalized) && hasPatient) return pool['how do i update patient records?'];
+  if (/\b(vital|vitals|assessment|blood pressure|temperature|spo2|heart rate|hinga|timbang)\b/.test(normalized)) return pool['how do i record vitals?'];
+  if (/\b(approval|approvals|approve|approval inbox|aprubal)\b/.test(normalized)) return pool['how do i check approvals?'];
+  if (/\b(my shift|shift|handover|endorsement|calendar|my schedule|schedule ko|iskedyul ko)\b/.test(normalized) || /\bmy\b.*\b(schedule|iskedyul)\b/.test(normalized)) return pool['how do i check my schedule?'];
+  if (/\b(appointments?|bookings?|iskedyul ng appointments?)\b/.test(normalized)) return pool['how do i check appointments?'];
+  if (/\b(order|orders|laboratory|lab request|supplies|request)\b/.test(normalized)) return pool['how do i create an order?'];
+  if (/\b(medication|medicine|gamot|administer|administered|bigay ng gamot)\b/.test(normalized)) return pool['how do i administer medication?'];
+  if (/\b(bed|room|ward|kama|kuwarto)\b/.test(normalized) && /\b(assign|admit|transfer|lipat|assign|ilagay)\b/.test(normalized)) return pool['how do i assign a patient to a bed?'];
+  if (/\b(discharge|discharged|pauwi|iuuwi)\b/.test(normalized)) return pool['how do i discharge a patient?'];
+  if (/\b(handover|endorsement|shift notes|turnover)\b/.test(normalized)) return pool['how do i write a handover?'];
+  if (/\b(task|tasks|to do|gawain)\b/.test(normalized)) return pool['how do i create a task?'];
+  if (/\b(incident|incident report|report an incident|insidente)\b/.test(normalized)) return pool['how do i report an incident?'];
+  return '';
+}
+
+function unresolvedAssistantReply(role, preferredLanguage) {
+  if (preferredLanguage === 'tagalog') {
+    return `Hindi ko matukoy ang eksaktong sagot mula sa impormasyong mayroon ako. Sabihin kung anong module o screen ang gamit mo at ano ang sinusubukan mong gawin. Sasagot ako batay sa workflow na available sa ${roleLabel(role)} role mo; kung hindi ko ito ma-verify, sasabihin ko iyon o magtatanong ako muna.`;
+  }
+  return `I can’t identify the exact answer from the information I have. Tell me which module or screen you’re using and what you’re trying to do. I’ll answer from workflows available to your ${roleLabel(role)} role; if I can’t verify it, I’ll say so or ask a clarifying question.`;
 }
 
 function quickAnswerFor(role, text) {
@@ -1842,6 +1894,30 @@ function localAssistantReply({ role, message, messages = [], pathname, preferred
     };
   }
 
+  if (MEDICAL_RISK_PATTERN.test(text)) {
+    return safeReply(effectiveLanguage === 'tagalog'
+      ? 'Makakatulong ako sa impormasyon tungkol sa Pascual General Hospital at sa paggamit ng system, pero hindi ako maaaring magbigay ng diagnosis, treatment, o prescription advice. Para sa urgent na concern, tumawag agad sa 0915 312 7144 o magpunta sa pinakamalapit na emergency room.'
+      : 'I can help with Pascual General Hospital information and system guidance, but I cannot provide diagnosis, treatment, or prescription advice. For an urgent medical concern, call 0915 312 7144 or go to the nearest emergency room.');
+  }
+
+  if (OFF_TOPIC_PATTERN.test(text)) {
+    return safeReply(localizeAssistantText('I can help only with Pascual General Hospital information and role-appropriate system guidance. If you need help with services, contact details, symptom triage, prices, appointment, lab results, or your current workflow, ask me about that instead.', effectiveLanguage, role));
+  }
+
+  // Handle nurse dashboard tasks before the public appointment intent so
+  // "how do I check appointments?" is not answered with patient booking steps.
+  if (role === 'nurse') {
+    const nurseAnswer = nurseWorkflowAnswer(normalized);
+    if (nurseAnswer) {
+      return {
+        answer: localizeAssistantText(nurseAnswer, effectiveLanguage, role),
+        source: 'knowledge',
+        grounded: true,
+        suggestions: ['Patient Records', 'Walk-in / ER intake', 'What can nurses do here?']
+      };
+    }
+  }
+
   const appointmentIntent = detectAppointmentIntent(normalized);
   if (appointmentIntent) {
     const pool = ROLE_QUICK_ANSWERS.public;
@@ -1867,16 +1943,6 @@ function localAssistantReply({ role, message, messages = [], pathname, preferred
       grounded: true,
       suggestions: ['Magkano ang CBC?', 'Saan ang Laboratory dept?', 'Emergency contact?', 'OPD hours bukas?']
     };
-  }
-
-  if (MEDICAL_RISK_PATTERN.test(text)) {
-    return safeReply(effectiveLanguage === 'tagalog'
-      ? 'Makakatulong ako sa impormasyon tungkol sa Pascual General Hospital at sa paggamit ng system, pero hindi ako maaaring magbigay ng diagnosis, treatment, o prescription advice. Para sa urgent na concern, tumawag agad sa 0915 312 7144 o magpunta sa pinakamalapit na emergency room.'
-      : 'I can help with Pascual General Hospital information and system guidance, but I cannot provide diagnosis, treatment, or prescription advice. For an urgent medical concern, call 0915 312 7144 or go to the nearest emergency room.');
-  }
-
-  if (OFF_TOPIC_PATTERN.test(text)) {
-    return safeReply(localizeAssistantText('I can help only with Pascual General Hospital information and role-appropriate system guidance. If you need help with services, contact details, symptom triage, prices, appointment, lab results, or your current workflow, ask me about that instead.', effectiveLanguage, role));
   }
 
   const quick = quickAnswerFor(role, text);
@@ -1917,20 +1983,11 @@ function localAssistantReply({ role, message, messages = [], pathname, preferred
     };
   }
 
-  if (role === 'public') {
-    return {
-      answer: publicFallbackReply(effectiveLanguage),
-      source: 'unresolved',
-      grounded: true,
-      suggestions: ['May lagnat ang baby ko', 'Magkano ang CBC?', 'Paano magpa-appointment?', 'Nasaan result ng xray ko?', 'Saan ang hospital?']
-    };
-  }
-
   return {
-    answer: localizeAssistantText(`I can help as your ${roleLabel(role)} assistant for Pascual General Hospital system use. If you tell me the module or task you are trying to do on this page, I can guide you using role-appropriate instructions.`, effectiveLanguage, role),
+    answer: unresolvedAssistantReply(role, effectiveLanguage),
     source: 'unresolved',
     grounded: true,
-    suggestions: ['Appointments', 'Billing', 'Patients', 'Inventory', 'Requests']
+    suggestions: ['Which module should I open?', 'How do I find this feature?', 'What information can you verify?']
   };
 }
 
@@ -1950,7 +2007,7 @@ function buildSystemPrompt({ role, pathname, preferredLanguage, currentModule = 
     'Never claim that a price, schedule, availability, or turnaround time is guaranteed. Ask the user to confirm changeable information with hospital staff.',
     'Do not request, repeat, or retain patient names, IDs, addresses, laboratory values, or other private health information.',
     'Never invent workflows or features that are not grounded in the provided context.',
-    'If the question is outside scope or the answer is uncertain, say so clearly and redirect politely.',
+    `If the exact answer is not supported by the current role, page, or provided workflow context, do not guess. Ask for the module/screen and intended task. Use this consistent fallback in ${preferredLanguage === 'tagalog' ? 'Tagalog' : 'English'}: ${unresolvedAssistantReply(role, preferredLanguage)}`,
     'Keep answers concise, professional, and helpful.',
     preferredLanguage === 'tagalog'
       ? 'CRITICAL: The user is writing in Tagalog or Taglish. You MUST reply ONLY in Tagalog or natural Taglish. Do NOT use English unless for specific technical labels.'
@@ -2095,6 +2152,25 @@ router.post('/chat', async (req, res) => {
       return res.status(400).json({ message: 'A user message is required.' });
     }
 
+    // Verified nurse-dashboard guidance takes priority over loosely matched
+    // managed knowledge (for example, a generic "clinical workflows" entry).
+    if (role === 'nurse' && !MEDICAL_RISK_PATTERN.test(latestText) && !OFF_TOPIC_PATTERN.test(latestText)) {
+      const nurseAnswer = nurseWorkflowAnswer(normalizeQuestionText(latestText));
+      if (nurseAnswer) {
+        return res.json({
+          requestId,
+          role,
+          pathname,
+          currentModule,
+          answer: localizeAssistantText(nurseAnswer, preferredLanguage, role),
+          source: 'knowledge',
+          grounded: true,
+          suggestions: ['Patient Records', 'Walk-in / ER intake', 'What can nurses do here?'],
+          latencyMs: Date.now() - startAt
+        });
+      }
+    }
+
     // Safety-sensitive requests always use deterministic policy/triage logic.
     // Admin-managed knowledge is considered only for non-medical, in-scope questions.
     if (!MEDICAL_RISK_PATTERN.test(latestText) && !OFF_TOPIC_PATTERN.test(latestText) && !detectSymptomIntent(normalizeQuestionText(latestText))) {
@@ -2114,6 +2190,19 @@ router.post('/chat', async (req, res) => {
     // round trip. This keeps common questions fast and avoids unnecessary cost.
     if (protectedReply.source === 'policy' || protectedReply.source === 'knowledge') {
       return res.json({ requestId, role, pathname, ...protectedReply, latencyMs: Date.now() - startAt });
+    }
+    // Do not ask the generative model to fill gaps in the workflow catalog.
+    // Use the same deterministic clarification for every role, even when the
+    // optional generative model is configured.
+    if (protectedReply.source === 'unresolved') {
+      return res.json({
+        requestId,
+        role,
+        pathname,
+        ...protectedReply,
+        source: 'fallback',
+        latencyMs: Date.now() - startAt
+      });
     }
 
     try {

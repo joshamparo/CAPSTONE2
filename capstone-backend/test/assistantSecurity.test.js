@@ -5,6 +5,7 @@ const express = require('express');
 process.env.SESSION_SECRET = 'assistant-route-test-secret';
 process.env.ASSISTANT_RATE_LIMIT_MAX = '200';
 delete process.env.OPENAI_API_KEY;
+process.env.DATABASE_URL = '';
 
 const { createSessionToken } = require('../utils/sessionToken');
 const assistantRoutes = require('../routes/assistant');
@@ -163,9 +164,64 @@ test('capability and fallback replies follow the language of the question', asyn
 
   const unknownEnglish = await ask({ messages: [{ role: 'user', content: 'Please explain the available help.' }] });
   const unknownEnglishData = await unknownEnglish.json();
-  assert.match(unknownEnglishData.answer, /^I can help/i);
-  assert.doesNotMatch(unknownEnglishData.answer, /Makakatulong|Sabihin mo/);
+  assert.equal(unknownEnglishData.source, 'fallback');
+  assert.match(unknownEnglishData.answer, /can’t identify the exact answer/i);
+  assert.match(unknownEnglishData.answer, /which module or screen/i);
 });
+
+test('nurse assistant explains patient intake without confusing it with portal signup', async () => {
+  const token = createSessionToken({ id: 'nurse-intake', email: 'nurse@example.com', role: 'nurse', sessionVersion: 0 });
+  const cases = [
+    ['Paano mag register ng patient?', /Register Walk-In Patient/i, /Clinical Intake/i, /patient portal login/i],
+    ['How do I add a new patient for ER intake?', /Register Walk-In Patient/i, /ER consultation/i, /duplicate/i],
+    ['How do I sign up a patient account?', /not an online patient login/i, /online account signup/i],
+    ['How do I check appointments?', /Appointments is enabled/i, /department/i],
+    ['Where do I check my schedule?', /Schedules/i, /My Shifts/i],
+    ['How do I check approvals?', /approval inbox/i, /available to your department/i]
+  ];
+
+  for (const [question, ...patterns] of cases) {
+    const response = await ask({ pathname: '/nurse', messages: [{ role: 'user', content: question }] }, { Authorization: `Bearer ${token}` });
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.equal(data.role, 'nurse');
+    assert.equal(data.source, 'knowledge', `Expected a nurse workflow answer for: ${question}`);
+    for (const pattern of patterns) assert.match(data.answer, pattern);
+  }
+});
+
+test('unresolved workflow questions use the same clarification behavior for every role', async () => {
+  const roles = [
+    'admin', 'doctor', 'nurse', 'pharmacist', 'cashier', 'doctor_secretary',
+    'medtech', 'radiographer', 'ecg_operator', 'physical_therapist', 'staff', 'patient'
+  ];
+  const replies = [];
+
+  for (const role of roles) {
+    const token = createSessionToken({ id: `unknown-${role}`, email: `${role}@example.com`, role, sessionVersion: 0 });
+    const response = await ask(
+      { pathname: `/${role.replaceAll('_', '-')}`, messages: [{ role: 'user', content: 'How do I export the quantum archive?' }] },
+      { Authorization: `Bearer ${token}` }
+    );
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.equal(data.source, 'fallback');
+    assert.match(data.answer, /can’t identify the exact answer/i);
+    assert.match(data.answer, /which module or screen/i);
+    replies.push(data.answer.replace(new RegExp(roleLabelForTest(role), 'i'), '<ROLE>'));
+  }
+
+  assert.ok(replies.every((reply) => reply === replies[0]));
+});
+
+function roleLabelForTest(role) {
+  return ({
+    admin: 'Administrator', doctor: 'Doctor', nurse: 'Nurse', pharmacist: 'Pharmacist',
+    cashier: 'Cashier', doctor_secretary: 'Doctor Secretary', medtech: 'Medtech',
+    radiographer: 'Radiographer', ecg_operator: 'ECG Operator',
+    physical_therapist: 'Physical Therapist', staff: 'Staff', patient: 'Patient'
+  })[role] || 'User';
+}
 
 test('operational answers do not claim live queue data or guaranteed turnaround', async () => {
   const queueResponse = await ask({ messages: [{ role: 'user', content: 'What is the current queue waiting time?' }] });
