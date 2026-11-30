@@ -126,14 +126,20 @@ function rankKnowledgeEntries(entries, { role = 'public', text = '', currentModu
     if (entry.expiresAt && new Date(entry.expiresAt).getTime() <= now) return [];
     if (!entry.audienceRoles.includes('public') && !entry.audienceRoles.includes(role)) return [];
     const aliases = [entry.key, entry.title, ...(entry.keywords || [])].map((item) => String(item).toLowerCase());
-    let score = aliases.some((alias) => alias === query) ? 30 : 0;
+    const exactAliasMatch = aliases.some((alias) => alias === query);
+    const matchedQueryTokens = new Set();
+    let score = exactAliasMatch ? 30 : 0;
     for (const alias of aliases) {
       if (alias.length >= 3 && query.includes(alias)) score += 10;
       const aliasTokens = tokenize(alias);
       const hits = aliasTokens.filter((token) => tokens.includes(token)).length;
+      aliasTokens.forEach((token) => { if (tokens.includes(token)) matchedQueryTokens.add(token); });
       score += hits * 3;
       if (aliasTokens.length && hits === aliasTokens.length) score += 4;
     }
+    // A current-module match is only a tie-breaker; it cannot by itself make
+    // a generic entry look relevant to a question about a different task.
+    if (!exactAliasMatch && matchedQueryTokens.size < 2) return [];
     if (entry.module && moduleText) {
       const wanted = entry.module.toLowerCase();
       score += moduleText.includes(wanted) || wanted.includes(moduleText) ? 12 : -3;
@@ -155,7 +161,10 @@ async function findKnowledgeAnswer({ role = 'public', text = '', preferredLangua
   }
   const ranked = rankKnowledgeEntries(entries, { role, text, currentModule });
   const best = ranked[0];
-  if (!best || best.score < 6) return null;
+  // A single broad keyword hit is not reliable enough to answer a workflow
+  // question. Exact phrases and multiple matching keywords still rank well;
+  // weak matches fall through to the assistant's clarification response.
+  if (!best || best.score < 9) return null;
   const second = ranked[1];
   if (second && best.score < 18 && best.score - second.score <= 2) {
     const titles = [best.entry.title, second.entry.title];
