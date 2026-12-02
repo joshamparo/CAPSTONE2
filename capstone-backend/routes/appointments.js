@@ -1760,7 +1760,10 @@ router.get('/', requireRole(['admin', 'nurse', 'doctor', 'doctor_secretary', 'ca
 router.get('/mine', requireRole(['patient']), async (req, res) => {
     try {
         const email = inferEmail(req);
-        const patientId = inferUserId(req);
+        // The booking endpoint stores patient_id from the verified session
+        // subject. Prefer that same identity here; some mobile clients do not
+        // send legacy x-user-id / x-patient-id headers.
+        const patientId = String(req.auth?.id || inferUserId(req) || '').trim();
         if (!email && !patientId) return res.status(401).json({ message: 'Missing user email or patient id.' });
 
         const take = Number(req.query.take || 50);
@@ -1784,30 +1787,27 @@ router.get('/mine', requireRole(['patient']), async (req, res) => {
             take: limit
         });
 
-        // Unapproved video consultations live in appointment_approval_requests
-        // until a provider approves them. Include them in the patient's schedule
-        // while they have no linked appointment, then let the approved appointment
-        // returned above replace the request without showing a duplicate.
-        let videoApprovalRows = [];
+        // New onsite and video consultation requests live in
+        // appointment_approval_requests until a provider approves them. Include
+        // pending requests in the patient's schedule, then replace each request
+        // with its linked appointment after approval so the patient never sees a
+        // duplicate.
+        let consultationApprovalRows = [];
         if (patientId) {
             try {
-                videoApprovalRows = await prisma.$queryRaw`
+                consultationApprovalRows = await prisma.$queryRaw`
                     SELECT id, appointment_id, patient_name, doctor_id, doctor_name, requested_date,
                            requested_time, service_type, service_category, service_name,
                            reason, status, payment_status, created_at
                     FROM public.appointment_approval_requests
                     WHERE patient_id = ${patientId}::uuid
-                      AND (
-                        lower(coalesce(service_type, '')) LIKE '%video consultation%'
-                        OR lower(coalesce(reason, '')) LIKE '%video consultation%'
-                        OR lower(coalesce(service_type, '')) LIKE '%(online)%'
-                      )
                       AND requested_date BETWEEN ${windowStart}::date AND ${windowEnd}::date
                       AND (
                         (appointment_id IS NULL
                          AND lower(regexp_replace(trim(coalesce(status, '')), '[\\s_-]+', ' ', 'g'))
-                             IN ('pending', 'pending approval', 'processing'))
-                        OR (appointment_id IS NOT NULL AND lower(trim(coalesce(status, ''))) = 'approved')
+                             IN ('pending', 'pending approval', 'processing', 'suggested'))
+                        OR (appointment_id IS NOT NULL
+                            AND lower(regexp_replace(trim(coalesce(status, '')), '[\\s_-]+', ' ', 'g')) = 'approved')
                       )
                     ORDER BY requested_date DESC, requested_time DESC, created_at DESC
                     LIMIT ${limit * 2}
@@ -1815,14 +1815,15 @@ router.get('/mine', requireRole(['patient']), async (req, res) => {
             } catch (requestQueryError) {
                 // Keep the existing appointment calendar usable if the optional
                 // approval-request table is temporarily unavailable.
-                console.error('[Appointments mine] Could not load pending video requests:', requestQueryError?.message || requestQueryError);
+                console.error('[Appointments mine] Could not load consultation approval requests:', requestQueryError?.message || requestQueryError);
             }
         }
 
-        const pendingVideoRequests = videoApprovalRows.filter((request) => !request.appointment_id);
+        const pendingConsultationRequests = consultationApprovalRows.filter((request) => !request.appointment_id);
         const approvedRequestByAppointmentId = new Map(
-            videoApprovalRows
-                .filter((request) => request.appointment_id && String(request.status || '').trim().toLowerCase() === 'approved')
+            consultationApprovalRows
+                .filter((request) => request.appointment_id
+                    && String(request.status || '').trim().toLowerCase().replace(/[\\s_-]+/g, ' ') === 'approved')
                 .map((request) => [String(request.appointment_id), request])
         );
 
@@ -1860,42 +1861,53 @@ router.get('/mine', requireRole(['patient']), async (req, res) => {
             };
         });
 
-        const formattedPendingRequests = pendingVideoRequests.map((request) => ({
-            id: `approval-${String(request.id)}`,
-            requestId: String(request.id),
-            appointmentId: null,
-            appointment_id: null,
-            patientName: request.patient_name || null,
-            doctorId: request.doctor_id || null,
-            doctor_uuid: request.doctor_id || null,
-            doctor: request.doctor_name || 'Doctor',
-            doctorName: request.doctor_name || 'Doctor',
-            appointmentDate: request.requested_date,
-            appointmentTime: formatHHmm(request.requested_time),
-            appointment_date: request.requested_date,
-            appointment_time: request.requested_time,
-            requestedDate: request.requested_date,
-            requestedTime: formatHHmm(request.requested_time),
-            reason: request.reason || request.service_type || 'Video Consultation',
-            serviceType: request.service_type || 'Video Consultation',
-            service_type: request.service_type || 'Video Consultation',
-            serviceCategory: request.service_category || null,
-            service_category: request.service_category || null,
-            serviceName: request.service_name || null,
-            service_name: request.service_name || null,
-            consultationMode: 'video',
-            consultation_mode: 'video',
-            status: 'Pending Approval',
-            requestStatus: request.status || 'Pending',
-            paymentStatus: request.payment_status || 'not_required',
-            payment_status: request.payment_status || 'not_required',
-            meetingActive: false,
-            meetingRoomId: null,
-            sourceTable: 'appointment_approval_requests',
-            source_table: 'appointment_approval_requests',
-            isApprovalRequest: true,
-            createdAt: request.created_at || null
-        }));
+        const formattedPendingRequests = pendingConsultationRequests.map((request) => {
+            const serviceText = [request.service_type, request.reason].map((value) => String(value || '').toLowerCase()).join(' ');
+            const consultationMode = serviceText.includes('video consultation') || serviceText.includes('(online)')
+                ? 'video'
+                : 'onsite';
+            const displayStatus = String(request.status || '').trim().toLowerCase() === 'suggested'
+                ? 'Time Suggested'
+                : 'Pending Approval';
+
+            return {
+                id: `approval-${String(request.id)}`,
+                requestId: String(request.id),
+                appointmentId: null,
+                appointment_id: null,
+                patientName: request.patient_name || null,
+                doctorId: request.doctor_id || null,
+                doctor_uuid: request.doctor_id || null,
+                doctor: request.doctor_name || 'Doctor',
+                doctorName: request.doctor_name || 'Doctor',
+                appointmentDate: request.requested_date,
+                appointmentTime: formatHHmm(request.requested_time),
+                appointment_date: request.requested_date,
+                appointment_time: request.requested_time,
+                requestedDate: request.requested_date,
+                requestedTime: formatHHmm(request.requested_time),
+                reason: request.reason || request.service_type || `${consultationMode === 'video' ? 'Video' : 'Onsite'} Consultation`,
+                serviceType: request.service_type || `${consultationMode === 'video' ? 'Video' : 'Onsite'} Consultation`,
+                service_type: request.service_type || `${consultationMode === 'video' ? 'Video' : 'Onsite'} Consultation`,
+                serviceCategory: request.service_category || null,
+                service_category: request.service_category || null,
+                serviceName: request.service_name || null,
+                service_name: request.service_name || null,
+                consultationMode,
+                consultation_mode: consultationMode,
+                status: displayStatus,
+                approvalStatus: request.status || 'Pending',
+                requestStatus: request.status || 'Pending',
+                paymentStatus: request.payment_status || (consultationMode === 'video' ? 'not_required' : null),
+                payment_status: request.payment_status || (consultationMode === 'video' ? 'not_required' : null),
+                meetingActive: false,
+                meetingRoomId: null,
+                sourceTable: 'appointment_approval_requests',
+                source_table: 'appointment_approval_requests',
+                isApprovalRequest: true,
+                createdAt: request.created_at || null
+            };
+        });
 
         const allAppointments = [...formatted, ...formattedPendingRequests]
             .sort((a, b) => {
