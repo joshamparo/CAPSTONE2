@@ -55,7 +55,14 @@ router.post('/consultation-request', requireRole(['patient']), async (req, res) 
     const row = await prisma.$transaction(async (tx) => {
       const lockKeys = [`consult-slot:${date}:${time}`, `patient-service:${patientId}:${serviceKey}`].sort();
       for (const key of lockKeys) {
-        await tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+        // Keep the lock call inside a materialized CTE, but expose only a supported
+        // scalar to Prisma. pg_advisory_xact_lock itself returns PostgreSQL void.
+        await tx.$queryRaw(Prisma.sql`
+          WITH acquired_lock AS MATERIALIZED (
+            SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))
+          )
+          SELECT 1::int AS locked FROM acquired_lock
+        `);
       }
 
       const previous = await tx.$queryRaw(Prisma.sql`
@@ -127,7 +134,10 @@ router.post('/consultation-request', requireRole(['patient']), async (req, res) 
       paymentStatus: isVideo ? 'not_required' : null, createdAt: row.created_at ? new Date(row.created_at).toISOString() : null,
     });
   } catch (error) {
-    return res.status(Number(error?.statusCode) || 500).json({ message: error?.message || 'Unable to submit consultation request.' });
+    const status = Number(error?.statusCode);
+    if (status) return res.status(status).json({ message: error.message });
+    console.error('[Patient consultation request] Failed to create request:', error?.message || error);
+    return res.status(500).json({ message: 'We could not submit your request right now. Please try again.' });
   }
 });
 
