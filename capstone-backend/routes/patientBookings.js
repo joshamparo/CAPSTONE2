@@ -5,7 +5,11 @@ const requireRole = require('../middleware/requireRole');
 
 const router = express.Router();
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const TERMINAL = ['cancelled', 'canceled', 'rejected', 'declined', 'no show', 'completed', 'complete', 'done'];
+const TERMINAL = [
+  'cancelled', 'canceled', 'rejected', 'declined', 'no show', 'completed', 'complete', 'done',
+  'failed', 'failure', 'error', 'expired', 'timeout', 'timed out', 'abandoned',
+  'payment failed', 'checkout failed'
+];
 
 function normalizeService(value) {
   return String(value || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();

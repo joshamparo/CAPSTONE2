@@ -1784,35 +1784,132 @@ router.get('/mine', requireRole(['patient']), async (req, res) => {
             take: limit
         });
 
-        const formatted = rows.map((apt) => ({
-            ...apt,
-            id: apt.id.toString(),
-            firstName: apt.first_name,
-            lastName: apt.last_name,
-            middleName: apt.middle_name,
-            dateOfBirth: apt.date_of_birth,
-            appointmentDate: apt.appointment_date,
-            appointmentTime: formatHHmm(apt.appointment_time) || null,
-            mainConcern: apt.main_concern,
-            symptomsStart: apt.symptoms_start,
-            doctor: apt.doctor_id,
-            consultationMode: apt.consultation_mode || 'onsite',
-            meetingRoomId: apt.meeting_room_id ? toClientRoomId(apt.meeting_room_id) : null,
-            meetingStartedAt: apt.meeting_started_at || null,
-            meetingEndedAt: apt.meeting_ended_at || null,
-            meetingExpiresAt: apt.meeting_expires_at || null,
-            meetingActive: isMeetingActive(apt),
-            triageLevel: apt.triage_level ?? null,
-            triageStatus: apt.triage_status || 'Unassessed',
-            triageReasons: apt.triage_reasons ?? null,
-            triagedBy: apt.triaged_by || null,
-            triagedAt: apt.triaged_at ?? null,
-            triageOverriddenBy: apt.triage_overridden_by || null,
-            triageOverriddenAt: apt.triage_overridden_at ?? null,
-            sourceTable: 'appointments'
+        // Unapproved video consultations live in appointment_approval_requests
+        // until a provider approves them. Include them in the patient's schedule
+        // while they have no linked appointment, then let the approved appointment
+        // returned above replace the request without showing a duplicate.
+        let videoApprovalRows = [];
+        if (patientId) {
+            try {
+                videoApprovalRows = await prisma.$queryRaw`
+                    SELECT id, appointment_id, patient_name, doctor_id, doctor_name, requested_date,
+                           requested_time, service_type, service_category, service_name,
+                           reason, status, payment_status, created_at
+                    FROM public.appointment_approval_requests
+                    WHERE patient_id = ${patientId}::uuid
+                      AND (
+                        lower(coalesce(service_type, '')) LIKE '%video consultation%'
+                        OR lower(coalesce(reason, '')) LIKE '%video consultation%'
+                        OR lower(coalesce(service_type, '')) LIKE '%(online)%'
+                      )
+                      AND requested_date BETWEEN ${windowStart}::date AND ${windowEnd}::date
+                      AND (
+                        (appointment_id IS NULL
+                         AND lower(regexp_replace(trim(coalesce(status, '')), '[\\s_-]+', ' ', 'g'))
+                             IN ('pending', 'pending approval', 'processing'))
+                        OR (appointment_id IS NOT NULL AND lower(trim(coalesce(status, ''))) = 'approved')
+                      )
+                    ORDER BY requested_date DESC, requested_time DESC, created_at DESC
+                    LIMIT ${limit * 2}
+                `;
+            } catch (requestQueryError) {
+                // Keep the existing appointment calendar usable if the optional
+                // approval-request table is temporarily unavailable.
+                console.error('[Appointments mine] Could not load pending video requests:', requestQueryError?.message || requestQueryError);
+            }
+        }
+
+        const pendingVideoRequests = videoApprovalRows.filter((request) => !request.appointment_id);
+        const approvedRequestByAppointmentId = new Map(
+            videoApprovalRows
+                .filter((request) => request.appointment_id && String(request.status || '').trim().toLowerCase() === 'approved')
+                .map((request) => [String(request.appointment_id), request])
+        );
+
+        const formatted = rows.map((apt) => {
+            const linkedRequest = approvedRequestByAppointmentId.get(String(apt.id));
+            return {
+                ...apt,
+                id: apt.id.toString(),
+                firstName: apt.first_name,
+                lastName: apt.last_name,
+                middleName: apt.middle_name,
+                dateOfBirth: apt.date_of_birth,
+                appointmentDate: apt.appointment_date,
+                appointmentTime: formatHHmm(apt.appointment_time) || null,
+                mainConcern: apt.main_concern,
+                symptomsStart: apt.symptoms_start,
+                doctor: apt.doctor_id,
+                consultationMode: apt.consultation_mode || 'onsite',
+                meetingRoomId: apt.meeting_room_id ? toClientRoomId(apt.meeting_room_id) : null,
+                meetingStartedAt: apt.meeting_started_at || null,
+                meetingEndedAt: apt.meeting_ended_at || null,
+                meetingExpiresAt: apt.meeting_expires_at || null,
+                meetingActive: isMeetingActive(apt),
+                triageLevel: apt.triage_level ?? null,
+                triageStatus: apt.triage_status || 'Unassessed',
+                triageReasons: apt.triage_reasons ?? null,
+                triagedBy: apt.triaged_by || null,
+                triagedAt: apt.triaged_at ?? null,
+                triageOverriddenBy: apt.triage_overridden_by || null,
+                triageOverriddenAt: apt.triage_overridden_at ?? null,
+                status: linkedRequest ? 'Approved' : apt.status,
+                approvalStatus: linkedRequest ? 'Approved' : null,
+                requestId: linkedRequest ? String(linkedRequest.id) : null,
+                sourceTable: 'appointments'
+            };
+        });
+
+        const formattedPendingRequests = pendingVideoRequests.map((request) => ({
+            id: `approval-${String(request.id)}`,
+            requestId: String(request.id),
+            appointmentId: null,
+            appointment_id: null,
+            patientName: request.patient_name || null,
+            doctorId: request.doctor_id || null,
+            doctor_uuid: request.doctor_id || null,
+            doctor: request.doctor_name || 'Doctor',
+            doctorName: request.doctor_name || 'Doctor',
+            appointmentDate: request.requested_date,
+            appointmentTime: formatHHmm(request.requested_time),
+            appointment_date: request.requested_date,
+            appointment_time: request.requested_time,
+            requestedDate: request.requested_date,
+            requestedTime: formatHHmm(request.requested_time),
+            reason: request.reason || request.service_type || 'Video Consultation',
+            serviceType: request.service_type || 'Video Consultation',
+            service_type: request.service_type || 'Video Consultation',
+            serviceCategory: request.service_category || null,
+            service_category: request.service_category || null,
+            serviceName: request.service_name || null,
+            service_name: request.service_name || null,
+            consultationMode: 'video',
+            consultation_mode: 'video',
+            status: 'Pending Approval',
+            requestStatus: request.status || 'Pending',
+            paymentStatus: request.payment_status || 'not_required',
+            payment_status: request.payment_status || 'not_required',
+            meetingActive: false,
+            meetingRoomId: null,
+            sourceTable: 'appointment_approval_requests',
+            source_table: 'appointment_approval_requests',
+            isApprovalRequest: true,
+            createdAt: request.created_at || null
         }));
 
-        res.json(formatted);
+        const allAppointments = [...formatted, ...formattedPendingRequests]
+            .sort((a, b) => {
+                const dateKey = (value) => value instanceof Date
+                    ? value.toISOString().slice(0, 10)
+                    : String(value || '').slice(0, 10);
+                const dateA = dateKey(a.appointmentDate);
+                const dateB = dateKey(b.appointmentDate);
+                if (dateA !== dateB) return dateB.localeCompare(dateA);
+                return String(b.appointmentTime || '').localeCompare(String(a.appointmentTime || ''));
+            })
+            .slice(0, limit);
+
+        res.json(allAppointments);
     } catch (err) {
         sendError(res, err, 'Unable to update appointment.');
     }
