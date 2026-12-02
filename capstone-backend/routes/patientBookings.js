@@ -126,6 +126,12 @@ router.post('/consultation-request', requireRole(['patient']), async (req, res) 
         ) RETURNING id, status, requested_date, requested_time, created_at
       `);
       return created[0];
+    }, {
+      // The request performs two advisory-lock acquisitions plus the duplicate,
+      // cooldown, slot-conflict checks, and insert. Prisma's 5s default can expire
+      // while a concurrent booking is holding one of those locks.
+      maxWait: 10000,
+      timeout: 20000,
     });
 
     return res.status(201).json({
