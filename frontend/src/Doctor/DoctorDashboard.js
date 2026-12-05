@@ -987,7 +987,14 @@ function DoctorDashboard() {
     const dateRaw = apt?.appointment_date || apt?.appointmentDate || null;
     const timeRaw = apt?.appointment_time || apt?.appointmentTime || null;
 
-    const d = dateRaw ? new Date(dateRaw) : null;
+    // Appointment dates are calendar dates, not UTC instants. Parsing a
+    // YYYY-MM-DD value with new Date() shifts it through UTC and can put the
+    // call window on the wrong local day in some browser timezones.
+    const dateText = String(dateRaw || '').trim();
+    const dateParts = dateText.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    const d = dateParts
+      ? new Date(Number(dateParts[1]), Number(dateParts[2]) - 1, Number(dateParts[3]))
+      : (dateRaw ? new Date(dateRaw) : null);
     if (!d || Number.isNaN(d.getTime())) return null;
 
     const tStr = String(timeRaw || '').trim();
@@ -2151,9 +2158,18 @@ function DoctorDashboard() {
       });
       setApprovalRejectNote('');
       setApprovalSuggest({ date: '', time: '', note: '' });
-      await openApprovalThread(id);
-      if (status === 'Approved') await fetchAppointments();
+      // Close the action surface as soon as the server confirms the change.
+      // Reloading the message thread first made a successful one-click approve
+      // feel like it was still processing.
+      setSelectedApprovalId(null);
+      setApprovalThread(null);
+      setApprovalMessages([]);
+      setApprovalInbox((rows) => rows.map((row) => String(row.id) === String(id)
+        ? { ...row, status, unreadCount: 0 }
+        : row));
       setToast({ type: 'success', message: `Request ${status.toLowerCase()}.` });
+      void fetchApprovalInbox();
+      if (status === 'Approved') void fetchAppointments();
     } catch (e) {
       setToast({ type: 'error', message: e.message || 'Failed to update request.' });
     } finally {
