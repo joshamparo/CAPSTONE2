@@ -3725,6 +3725,7 @@ function DoctorDashboard() {
                       const aptUuid = String(apt.doctorUuid || apt.doctor_uuid || '').trim();
                       const isMine = (doctorUuid && aptUuid && aptUuid === doctorUuid) || aptDoctor === target;
                       const joinGate = getVideoJoinWindowState(apt);
+                      const callExpired = !joinGate.allowed && joinGate.reason === 'Call window ended';
                       const label = apt.meetingActive ? 'Join Call' : 'Start Call';
                       if (!isMine) {
                         if (queueScope !== 'specialization') return null;
@@ -3747,25 +3748,32 @@ function DoctorDashboard() {
                         );
                       }
                       return (
-                        <button
-                          type="button"
-                          className="doc-icon-btn"
-                          title={joinGate.allowed ? label : joinGate.reason}
-                          onClick={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            if (!joinGate.allowed) {
-                              setToast({ type: 'error', message: joinGate.reason || 'Join not allowed yet.' });
-                              return;
-                            }
-                            startVideoCall(apt);
-                          }}
-                          disabled={videoStartingId === String(apt.id)}
-                          style={{ padding: '6px 8px', display: 'inline-flex', alignItems: 'center', gap: 6 }}
-                        >
-                          <Video size={16} />
-                          <span style={{ fontSize: 12, fontWeight: 800 }}>{videoStartingId === String(apt.id) ? 'Starting...' : label}</span>
-                        </button>
+                        <>
+                          {callExpired ? (
+                            <span className="doc-badge" title="The scheduled call window has ended." style={{ background: '#f1f5f9', borderColor: '#cbd5e1', color: '#64748b', fontSize: '0.7rem', fontWeight: 900 }}>
+                              EXPIRED
+                            </span>
+                          ) : null}
+                          <button
+                            type="button"
+                            className="doc-icon-btn"
+                            title={callExpired ? 'Call window expired' : joinGate.allowed ? label : joinGate.reason}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              if (!joinGate.allowed) {
+                                setToast({ type: 'error', message: joinGate.reason || 'Join not allowed yet.' });
+                                return;
+                              }
+                              startVideoCall(apt);
+                            }}
+                            disabled={callExpired || videoStartingId === String(apt.id)}
+                            style={{ padding: '6px 8px', display: 'inline-flex', alignItems: 'center', gap: 6, ...(callExpired ? { opacity: 0.55, cursor: 'not-allowed' } : {}) }}
+                          >
+                            <Video size={16} />
+                            <span style={{ fontSize: 12, fontWeight: 800 }}>{callExpired ? 'Expired' : videoStartingId === String(apt.id) ? 'Starting...' : label}</span>
+                          </button>
+                        </>
                       );
                     })()}
                     {(() => {
