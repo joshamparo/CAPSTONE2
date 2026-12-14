@@ -137,9 +137,48 @@ const Login = () => {
           } else {
             const errorData = await res.json().catch(() => ({}));
             credentialFailure = res.status === 400;
-            setError(errorData.message || (credentialFailure
-              ? 'Invalid Email or Password.'
-              : 'The login service is temporarily unavailable. Please try again.'));
+            if (credentialFailure && supabase) {
+              // Patient accounts are authenticated by the same Supabase Auth
+              // project used by the mobile app; staff continue through the
+              // backend OTP flow above.
+              const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
+                email: email.trim(),
+                password: password.trim()
+              });
+              const session = authData?.session;
+              if (!authError && session?.access_token && authData?.user?.email) {
+                const patientEmail = String(authData.user.email).trim().toLowerCase();
+                const check = await fetch(`${API_BASE}/api/appointments/mine?take=1`, {
+                  headers: { Authorization: `Bearer ${session.access_token}` }
+                });
+                if (check.ok) {
+                  localStorage.setItem('currentUser', JSON.stringify({
+                    id: authData.user.id,
+                    email: patientEmail,
+                    name: String(authData.user.user_metadata?.full_name || authData.user.user_metadata?.name || ''),
+                    role: 'patient',
+                    sessionToken: session.access_token,
+                    refreshToken: session.refresh_token
+                  }));
+                  setLoginAttempts(0);
+                  localStorage.removeItem('loginAttempts');
+                  localStorage.removeItem('loginLockoutTime');
+                  navigate('/patient', { replace: true });
+                  return;
+                }
+                await supabase.auth.signOut();
+                const checkError = await check.json().catch(() => ({}));
+                setError(check.status === 404
+                  ? (checkError.message || 'No patient record is linked to this account. Please contact the clinic.')
+                  : (checkError.message || 'Unable to verify this patient account. Please try again.'));
+              } else {
+                setError(errorData.message || 'Invalid Email or Password.');
+              }
+            } else {
+              setError(errorData.message || (credentialFailure
+                ? 'Invalid Email or Password.'
+                : 'The login service is temporarily unavailable. Please try again.'));
+            }
           }
         } catch (err) {
           console.error("Login API connection error:", err);
@@ -165,7 +204,7 @@ const Login = () => {
       setSuccess('Verification code sent. Redirecting...');
       setTimeout(() => navigate('/otp'), 500);
       return;
-    } else if (credentialFailure) {
+    } else if (credentialFailure && !supabase) {
       // Failed Login
       const newAttempts = loginAttempts + 1;
       setLoginAttempts(newAttempts);

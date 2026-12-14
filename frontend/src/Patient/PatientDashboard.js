@@ -98,7 +98,9 @@ function PatientDashboard() {
   const getAuthHeaders = () => {
     const email = String(user?.email || '').trim();
     const name = String(user?.name || '').trim();
+    const sessionToken = String(user?.sessionToken || '').trim();
     return {
+      ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
       'x-user-role': 'patient',
       ...(email ? { 'x-user-email': email } : {}),
       ...(name ? { 'x-user-name': name } : {}),
