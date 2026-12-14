@@ -3,6 +3,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { User, Lock, ArrowLeft, Eye, EyeOff, ShieldCheck, CheckCircle2, XCircle } from 'lucide-react';
 import './Login.css';
 import PrivacyConsentModal, { hasPrivacyConsent } from '../components/PrivacyConsentModal';
+import { supabase } from '../lib/supabaseClient';
 
 const API_BASE = process.env.REACT_APP_API_BASE_URL || 'http://localhost:5000';
 
@@ -143,22 +144,27 @@ const Login = () => {
               // backend OTP flow above.
               const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
                 email: email.trim(),
-                password: password.trim()
+                password
               });
               const session = authData?.session;
               if (!authError && session?.access_token && authData?.user?.email) {
                 const patientEmail = String(authData.user.email).trim().toLowerCase();
-                const check = await fetch(`${API_BASE}/api/appointments/mine?take=1`, {
-                  headers: { Authorization: `Bearer ${session.access_token}` }
+                credentialFailure = false;
+                const check = await fetch(`${API_BASE}/api/patient-portal/profile`, {
+                  headers: { Authorization: `Bearer ${session.access_token}` },
+                  signal: controller.signal
                 });
                 if (check.ok) {
+                  const profile = await check.json();
                   localStorage.setItem('currentUser', JSON.stringify({
-                    id: authData.user.id,
+                    id: profile.id,
+                    patientId: profile.id,
+                    authUserId: authData.user.id,
+                    authProvider: 'supabase',
                     email: patientEmail,
-                    name: String(authData.user.user_metadata?.full_name || authData.user.user_metadata?.name || ''),
+                    name: `${profile.first_name || ''} ${profile.last_name || ''}`.trim(),
                     role: 'patient',
-                    sessionToken: session.access_token,
-                    refreshToken: session.refresh_token
+                    sessionToken: session.access_token
                   }));
                   setLoginAttempts(0);
                   localStorage.removeItem('loginAttempts');
@@ -166,13 +172,16 @@ const Login = () => {
                   navigate('/patient', { replace: true });
                   return;
                 }
-                await supabase.auth.signOut();
+                await supabase.auth.signOut({ scope: 'local' });
                 const checkError = await check.json().catch(() => ({}));
                 setError(check.status === 404
                   ? (checkError.message || 'No patient record is linked to this account. Please contact the clinic.')
                   : (checkError.message || 'Unable to verify this patient account. Please try again.'));
               } else {
-                setError(errorData.message || 'Invalid Email or Password.');
+                credentialFailure = authError?.code === 'invalid_credentials';
+                setError(authError?.code === 'email_not_confirmed'
+                  ? 'Please verify your email in the Pascualinga app before signing in.'
+                  : credentialFailure ? 'Invalid Email or Password.' : 'Patient sign-in is unavailable right now. Please try again.');
               }
             } else {
               setError(errorData.message || (credentialFailure
@@ -204,7 +213,7 @@ const Login = () => {
       setSuccess('Verification code sent. Redirecting...');
       setTimeout(() => navigate('/otp'), 500);
       return;
-    } else if (credentialFailure && !supabase) {
+    } else if (credentialFailure) {
       // Failed Login
       const newAttempts = loginAttempts + 1;
       setLoginAttempts(newAttempts);
@@ -227,14 +236,6 @@ const Login = () => {
   const handleEmailChange = (e) => {
     const value = e.target.value;
     const cleanedValue = value.replace(/\s+/g, '');
-
-    if (email === '' && cleanedValue.length > 0) {
-      const firstChar = cleanedValue[0];
-      if (firstChar && !/^[A-Za-z]$/.test(firstChar)) {
-        setFirstCharNotice('The first character must be a letter.');
-        return;
-      }
-    }
 
     if (firstCharNotice) {
       setFirstCharNotice('');

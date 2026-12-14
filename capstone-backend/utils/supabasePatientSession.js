@@ -22,7 +22,7 @@ async function verifySupabasePatientSession(token, { prisma, env = process.env, 
   if (!user?.id || !user.email || !user.email_confirmed_at || user.is_anonymous) return null;
   // Resolve by verified email rather than assuming an Auth UUID is a clinical UUID.
   const patient = await resolveOwnedPatient(prisma, { role: 'patient', email: user.email });
-  return { sub: String(patient.id), email: String(user.email).trim().toLowerCase(), role: 'patient', sv: 0 };
+  return { sub: String(patient.id), email: String(user.email).trim().toLowerCase(), role: 'patient', sv: 0, authUserId: String(user.id) };
 }
 
 module.exports = { verifySupabasePatientSession };

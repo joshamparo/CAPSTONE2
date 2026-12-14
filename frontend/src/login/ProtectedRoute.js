@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Navigate } from 'react-router-dom';
+import PatientSessionBoundary from './PatientSessionBoundary';
 
 const API_BASE = (typeof process !== 'undefined' && process.env && process.env.REACT_APP_API_BASE_URL) || 'http://localhost:5000';
 
@@ -55,7 +56,7 @@ export function isSessionTokenExpired(token, nowMs = Date.now()) {
   return !Number.isFinite(Number(payload?.exp)) || Number(payload.exp) <= Math.floor(nowMs / 1000);
 }
 
-const ProtectedRoute = ({ children, allowedRoles }) => {
+const AuthorizedRoute = ({ children, allowedRoles }) => {
   const user = safeGetUser();
   const [sessionInvalid, setSessionInvalid] = useState(false);
   const sessionToken = String(user?.sessionToken || '').trim();
@@ -128,4 +129,10 @@ const ProtectedRoute = ({ children, allowedRoles }) => {
   return children;
 };
 
-export default ProtectedRoute;
+export default function ProtectedRoute(props) {
+  const user = safeGetUser();
+  if (user?.role === 'patient' && user?.authProvider === 'supabase') {
+    return <PatientSessionBoundary><AuthorizedRoute {...props} /></PatientSessionBoundary>;
+  }
+  return <AuthorizedRoute {...props} />;
+}

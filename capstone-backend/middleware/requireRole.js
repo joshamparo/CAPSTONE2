@@ -82,6 +82,7 @@ function requireRole(allowedRoles = []) {
       return res.status(503).json({ message: 'Unable to verify your session right now. Please try again.' });
     }
     req.auth = { id: session.sub, email: session.email, role, sessionVersion: session.sv };
+    if (role === 'patient' && session.authUserId) req.auth.authUserId = session.authUserId;
     req.headers['x-user-role'] = role;
     req.headers['x-user-email'] = session.email;
     req.headers['x-user-id'] = session.sub;

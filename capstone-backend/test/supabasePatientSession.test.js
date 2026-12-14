@@ -23,7 +23,7 @@ function options(overrides = {}) {
 }
 test('verified Supabase identity resolves to patient only, ignoring metadata roles', async () => {
   const session = await verifySupabasePatientSession('a.b.c', options());
-  assert.deepEqual(session, { sub: patientId, email: user.email, role: 'patient', sv: 0 });
+  assert.deepEqual(session, { sub: patientId, email: user.email, role: 'patient', sv: 0, authUserId: user.id });
 });
 test('expired, forged, and wrong-project tokens fail Auth verification', async () => {
   for (const status of [400, 401, 403]) {
@@ -65,6 +65,7 @@ test('route middleware accepts Supabase patients, overwrites spoofed identity, a
     await requireRole(['patient'])(req, res, () => { allowed = true; });
     assert.equal(allowed, true);
     assert.equal(req.auth.id, patientId);
+    assert.equal(req.auth.authUserId, user.id);
     assert.equal(req.headers['x-user-role'], 'patient');
     assert.equal(req.headers['x-user-email'], user.email);
     await requireRole(['admin'])(req, res, () => assert.fail('staff access must fail'));
