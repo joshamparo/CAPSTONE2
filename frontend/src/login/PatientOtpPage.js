@@ -1,9 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Mail, ShieldCheck } from 'lucide-react';
 import { supabase } from '../lib/supabaseClient';
 import { API_BASE, fetchJson } from '../utils/api';
-import './PatientOtpPage.css';
+import './OtpPage.css';
 
 function readChallenge() {
   try { return JSON.parse(sessionStorage.getItem('patientOtpChallenge') || 'null'); } catch (_) { return null; }
@@ -12,7 +11,9 @@ function readChallenge() {
 export default function PatientOtpPage() {
   const navigate = useNavigate();
   const [challenge, setChallenge] = useState(readChallenge);
-  const [code, setCode] = useState('');
+  const [code, setCode] = useState(new Array(6).fill(''));
+  const inputRefs = useRef([]);
+  const inFlight = useRef(false);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -34,13 +35,13 @@ export default function PatientOtpPage() {
     apiBase: API_BASE, method: 'POST', credentials: 'include', timeoutMs: 20000,
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body || {})
   });
-  const verify = async event => {
-    event.preventDefault();
-    if (busy || (!verification && (code.length !== 6 || !remaining))) return;
+  const verify = async (enteredCode) => {
+    if (inFlight.current || busy || (!verification && (!/^\d{6}$/.test(enteredCode) || !remaining))) return;
+    inFlight.current = true;
     setBusy('verify'); setError(''); setNotice('');
     try {
       const current = await session();
-      const verified = verification || await call('otp/verify', current.access_token, { challengeId: challenge.challengeId, code });
+      const verified = verification || await call('otp/verify', current.access_token, { challengeId: challenge.challengeId, code: enteredCode });
       setVerification(verified);
       const profile = await fetchJson('/api/patient-portal/profile', { apiBase: API_BASE, credentials: 'include', headers: { Authorization: `Bearer ${current.access_token}` } });
       localStorage.setItem('currentUser', JSON.stringify({ id: verified.patientId, patientId: verified.patientId,
@@ -48,8 +49,11 @@ export default function PatientOtpPage() {
         name: `${profile.first_name || ''} ${profile.last_name || ''}`.trim(), sessionToken: current.access_token }));
       sessionStorage.removeItem('patientOtpChallenge');
       navigate('/patient', { replace: true });
-    } catch (err) { setError(err.message || 'Unable to verify your code. Please try again.'); }
-    finally { setBusy(''); }
+    } catch (err) {
+      setError(err.message || 'Unable to verify your code. Please try again.');
+      setCode(new Array(6).fill(''));
+      window.setTimeout(() => inputRefs.current[0]?.focus(), 0);
+    } finally { inFlight.current = false; setBusy(''); }
   };
   const resend = async () => {
     if (busy || resendWait) return;
@@ -57,34 +61,51 @@ export default function PatientOtpPage() {
     try {
       const current = await session();
       const next = { ...await call('otp/request', current.access_token), authUserId: current.user.id };
-      sessionStorage.setItem('patientOtpChallenge', JSON.stringify(next)); setChallenge(next); setCode(''); setVerification(null); setNow(Date.now());
+      sessionStorage.setItem('patientOtpChallenge', JSON.stringify(next)); setChallenge(next); setCode(new Array(6).fill('')); inputRefs.current[0]?.focus(); setVerification(null); setNow(Date.now());
       setNotice('A new code has been sent. Use the latest email.');
     } catch (err) { setError(err.message || 'Unable to send a new code. Please try again.'); }
     finally { setBusy(''); }
   };
-  const back = async () => {
-    setBusy('back');
-    try { await supabase.auth.signOut({ scope: 'local' }); } catch (_) {} finally {
-      sessionStorage.removeItem('patientOtpChallenge'); localStorage.removeItem('currentUser'); navigate('/login', { replace: true });
-    }
+  const changeCode = (value, index) => {
+    const digits = value.replace(/\D/g, '');
+    const next = [...code];
+    if (digits.length > 1) {
+      digits.slice(0, 6 - index).split('').forEach((digit, offset) => { next[index + offset] = digit; });
+    } else next[index] = digits;
+    setCode(next);
+    if (digits) inputRefs.current[Math.min(5, index + digits.length)]?.focus();
+    if (next.every(Boolean)) verify(next.join(''));
   };
   if (!challenge?.challengeId || !supabase) return <Navigate to="/login" replace />;
-  return <main className="patient-verification"><section className="patient-verification-card" aria-labelledby="patient-otp-title">
-    <img src="/images/pgh%20logo.png" alt="Pascual General Hospital" width="64" height="64" />
-    <p className="patient-verification-eyebrow">PATIENT SIGN IN</p>
-    <div className="patient-verification-icon"><Mail size={26} /></div>
-    <h1 id="patient-otp-title">Check your email</h1>
-    <p>Enter the 6-digit verification code sent to<br /><strong>{challenge.maskedEmail}</strong>.</p>
-    <form onSubmit={verify}>
-      <label htmlFor="patient-otp-code">Verification code</label>
-      <input id="patient-otp-code" value={code} onChange={e => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} autoFocus required disabled={Boolean(busy)} aria-describedby="patient-code-expiry" />
-      <p id="patient-code-expiry" className="patient-verification-expiry">{remaining ? `Code expires in ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}` : 'Code expired. Request a new code below.'}</p>
-      {error && <p className="patient-verification-error" role="alert">{error}</p>}
-      {notice && <p className="patient-verification-success" role="status">{notice}</p>}
-      <button className="patient-verification-submit" disabled={Boolean(busy) || (!verification && (code.length !== 6 || !remaining))}>{busy === 'verify' ? 'Verifying…' : verification ? 'Continue to portal' : 'Verify and continue'}</button>
-    </form>
-    <button className="patient-verification-link" onClick={resend} disabled={Boolean(busy) || resendWait > 0}>{busy === 'resend' ? 'Sending…' : resendWait ? `Resend code in ${resendWait}s` : 'Resend code'}</button>
-    <p className="patient-verification-tip"><ShieldCheck size={16} />Never share your verification code.</p>
-    <button className="patient-verification-back" onClick={back} disabled={Boolean(busy)}><ArrowLeft size={16} />Back to login</button>
-  </section></main>;
+  return (
+    <div className="background-container"><div className="login-card">
+      <div className="logo-container"><img src={process.env.PUBLIC_URL + '/images/pgh logo.png'} alt="PGH Logo" className="logo" /></div>
+      {error && <div className="error-card" role="alert"><p className="error-message">{error}</p></div>}
+      {notice && <div className="success-card" role="status"><p className="success-message">{notice}</p></div>}
+      <p className="email-display">{challenge.maskedEmail}</p>
+      <h1 className="title">Approve Sign in Request</h1>
+      <p className="instruction">An OTP code has been sent to your registered email. Check your inbox and spam folder, then enter the 6-digit code below.</p>
+      <p className="entry-timer" style={{ textAlign: 'center', color: 'black', fontWeight: 'bold', marginBottom: '1rem' }}>
+        {Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, '0')}
+      </p>
+      <div className="otp-inputs">{code.map((digit, index) => <input key={index} type="text" maxLength="1"
+        ref={element => { inputRefs.current[index] = element; }} value={digit} disabled={Boolean(busy)}
+        aria-label={'Verification digit ' + (index + 1)}
+        onChange={event => changeCode(event.target.value, index)}
+        onPaste={event => { event.preventDefault(); changeCode(event.clipboardData.getData('text'), index); }}
+        onKeyDown={event => {
+          if (event.key === 'Backspace' && !code[index] && index > 0) inputRefs.current[index - 1]?.focus();
+          if (event.key === 'Enter') verify(code.join(''));
+        }}
+        inputMode="numeric" pattern="\d*" autoComplete={index === 0 ? 'one-time-code' : 'off'} />)}</div>
+      <div className="otp-status" role="status" aria-live="polite">
+        {busy === 'verify' ? 'Verifying code...' : !remaining ? 'Code expired. Request a new code below.' : ''}
+        {verification && error && <button className="resend-link" disabled={Boolean(busy)} onClick={() => verify(code.join(''))}>Continue to portal</button>}
+      </div>
+      <div className="refresh-section"><p>Didn't receive a sign-in request?</p>
+        <button className="resend-link" onClick={resend} disabled={Boolean(busy) || resendWait > 0}>{busy === 'resend' ? 'Sending new code...' : resendWait ? 'Resend Code in ' + resendWait + 's' : 'Resend Code'}</button>
+      </div>
+      <button className="reset-btn" onClick={() => navigate('/recovery')} disabled={Boolean(busy)}>Reset your password</button>
+    </div></div>
+  );
 }
