@@ -42,6 +42,21 @@ function DetailDialog({ appointment, onClose }) {
   </dialog>;
 }
 
+function SignOutDialog({ busy, error, onConfirm, onClose }) {
+  const dialog = useRef(null);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  return <dialog ref={dialog} className="patient-dialog patient-signout-dialog" aria-labelledby="patient-signout-title" aria-describedby="patient-signout-description" onCancel={e => { if (busy) e.preventDefault(); }} onClose={onClose}>
+    <div className="patient-signout-icon"><LogOut size={25} /></div>
+    <h2 id="patient-signout-title">Sign out?</h2>
+    <p id="patient-signout-description" className="patient-muted">Are you sure you want to sign out?</p>
+    {error && <p className="patient-signout-error" role="alert">{error}</p>}
+    <div className="patient-signout-actions">
+      <button autoFocus className="patient-button" disabled={busy} onClick={() => dialog.current.close()}>No</button>
+      <button className="patient-button patient-button--primary" disabled={busy} onClick={onConfirm}>{busy ? 'Signing out…' : 'Yes'}</button>
+    </div>
+  </dialog>;
+}
+
 export default function PatientDashboard() {
   const navigate = useNavigate();
   const [view, setView] = useState('appointments');
@@ -56,11 +71,13 @@ export default function PatientDashboard() {
   const [error, setError] = useState('');
   const [selected, setSelected] = useState(null);
   const [signingOut, setSigningOut] = useState(false);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
+  const [signOutError, setSignOutError] = useState('');
   const [refresh, setRefresh] = useState(0);
   const user = getCurrentUser();
-  const request = useCallback((path) => fetchJson('/api/patient-portal/' + path, { apiBase: API_BASE, headers: buildAuthHeaders(getCurrentUser()) }), []);
+  const request = useCallback((path) => fetchJson('/api/patient-portal/' + path, { apiBase: API_BASE, credentials: 'include', headers: buildAuthHeaders(getCurrentUser()) }), []);
   const handleError = useCallback((err, setMessage) => {
-    if (err.status === 401) {
+    if (err.status === 401 || err.data?.code === 'PATIENT_OTP_REQUIRED') {
       localStorage.removeItem('currentUser');
       navigate('/login', { replace: true });
     } else setMessage(err.message || 'Unable to load this information. Please try again.');
@@ -97,22 +114,24 @@ export default function PatientDashboard() {
   }, [request, status, page, refresh, handleError]);
 
   const signOut = async () => {
+    if (signingOut) return;
     setSigningOut(true);
+    setSignOutError('');
     try {
-      if (user?.authProvider === 'supabase' && supabase) await supabase.auth.signOut({ scope: 'local' });
-    } catch (_) {
-      // Always remove this browser's portal session, including when offline.
-    } finally {
+      await fetchJson('/api/patient-portal/logout', { apiBase: API_BASE, method: 'POST', credentials: 'include', timeoutMs: 15000 });
+      if (user?.authProvider === 'supabase' && supabase) await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
       ['currentUser', 'tempLoginEmail', 'tempLoginRole', 'tempUserDetails', 'otpChallengeId'].forEach(key => localStorage.removeItem(key));
+      sessionStorage.removeItem('patientOtpChallenge');
       navigate('/login', { replace: true });
-    }
+    } catch (err) { setSignOutError(err.message || 'Unable to sign out. Please try again.'); }
+    finally { setSigningOut(false); }
   };
   const fullName = profile ? (profile.first_name + ' ' + profile.last_name).trim() : user?.name || 'Patient';
 
   return <div className="patient-portal">
     <header className="patient-header"><div className="patient-header-inner">
       <Link to="/" className="patient-brand" aria-label="Pascualinga home"><img src="/images/pgh%20logo.png" alt="" /><span>PASCUALINGA<small>PATIENT PORTAL</small></span></Link>
-      <button className="patient-button" onClick={signOut} disabled={signingOut}><LogOut size={17} />{signingOut ? 'Signing out…' : 'Sign out'}</button>
+      <button className="patient-button" onClick={() => { setSignOutError(''); setConfirmSignOut(true); }} disabled={signingOut}><LogOut size={17} />Sign out</button>
     </div></header>
     <main className="patient-main">
       <div className="patient-welcome"><div><p className="patient-eyebrow">YOUR CARE, IN ONE PLACE</p><h1>Hello, {profile?.first_name || 'welcome back'}.</h1><p className="patient-muted">Keep track of your appointments with Pascualinga.</p></div><div className="patient-account"><UserRound size={20} /><span>{fullName}<small>Patient account</small></span></div></div>
@@ -129,7 +148,7 @@ export default function PatientDashboard() {
             <button className="patient-button" onClick={() => setSelected(appointment)} aria-label={'View details for ' + appointment.service + ' on ' + dateLabel(appointment.date)}>View details<ChevronRight size={15} /></button>
           </article>)}</div>}
         </div>
-        {(page > 1 || hasMore) && <div className="patient-pagination"><button className="patient-button" disabled={page === 1 || loading} onClick={() => setPage(n => n - 1)}><ChevronLeft size={16} />Previous</button><span>Page {page}</span><button className="patient-button" disabled={!hasMore || loading} onClick={() => setPage(n => n + 1)}>Next<ChevronRight size={16} /></button></div>}
+        <nav className="patient-pagination" aria-label="Appointment pages"><div className="patient-page-summary"><strong aria-live="polite">Page {page}</strong><small>5 appointments per page</small></div><div className="patient-page-controls"><button className="patient-button" disabled={page === 1 || loading} onClick={() => setPage(n => n - 1)}><ChevronLeft size={16} />Previous</button><button className="patient-button" disabled={!hasMore || loading} onClick={() => setPage(n => n + 1)}>Next<ChevronRight size={16} /></button></div></nav>
       </section> : <section className="patient-panel patient-profile" aria-labelledby="profile-title">
         <div className="patient-panel-heading"><div><h2 id="profile-title">My Profile</h2><p className="patient-muted">Your patient information on file.</p></div></div>
         {profileLoading ? <p role="status">Loading your profile…</p> : profileError ? <div className="patient-error" role="alert">{profileError}<button className="patient-button" onClick={() => setRefresh(n => n + 1)}>Try again</button></div> : <dl className="patient-details"><div><dt>Full name</dt><dd>{fullName}</dd></div><div><dt>Email address</dt><dd>{profile?.email || user?.email || 'Not provided'}</dd></div><div><dt>Contact number</dt><dd>{profile?.contact_number || 'Not provided'}</dd></div><div><dt>Date of birth</dt><dd>{profile?.date_of_birth ? dateLabel(profile.date_of_birth) : 'Not provided'}</dd></div><div><dt>Gender</dt><dd>{profile?.gender || 'Not provided'}</dd></div></dl>}
@@ -139,5 +158,6 @@ export default function PatientDashboard() {
       <footer className="patient-footer">Pascualinga · Pascual General Hospital</footer>
     </main>
     {selected && <DetailDialog appointment={selected} onClose={() => setSelected(null)} />}
+    {confirmSignOut && <SignOutDialog busy={signingOut} error={signOutError} onConfirm={signOut} onClose={() => setConfirmSignOut(false)} />}
   </div>;
 }

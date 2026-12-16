@@ -83,6 +83,7 @@ function requireRole(allowedRoles = []) {
     }
     req.auth = { id: session.sub, email: session.email, role, sessionVersion: session.sv };
     if (role === 'patient' && session.authUserId) req.auth.authUserId = session.authUserId;
+    if (role === 'patient' && session.authSessionId) req.auth.authSessionId = session.authSessionId;
     req.headers['x-user-role'] = role;
     req.headers['x-user-email'] = session.email;
     req.headers['x-user-id'] = session.sub;

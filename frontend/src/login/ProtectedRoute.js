@@ -131,7 +131,7 @@ const AuthorizedRoute = ({ children, allowedRoles }) => {
 
 export default function ProtectedRoute(props) {
   const user = safeGetUser();
-  if (user?.role === 'patient' && user?.authProvider === 'supabase') {
+  if (user?.role === 'patient') {
     return <PatientSessionBoundary><AuthorizedRoute {...props} /></PatientSessionBoundary>;
   }
   return <AuthorizedRoute {...props} />;

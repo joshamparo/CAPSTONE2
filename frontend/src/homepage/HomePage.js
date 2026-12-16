@@ -488,7 +488,7 @@ function HomePage() {
                 </button>
               </div>
             ) : (
-              <Link to="/login" className="nav-btn-primary" onClick={closeMobileNav}>Staff Login</Link>
+              <Link to="/login" className="nav-btn-primary" onClick={closeMobileNav}>Login</Link>
             )}
           </nav>
         </div>
@@ -1022,7 +1022,7 @@ function HomePage() {
                 <li><a href="#services" className="footer-link">Our Services</a></li>
                 <li><a href="#facilities" className="footer-link">Facilities</a></li>
                 <li><a href="#contact" className="footer-link">Contact Us</a></li>
-                <li><Link to="/login" className="footer-link">Staff Login</Link></li>
+                <li><Link to="/login" className="footer-link">Login</Link></li>
               </ul>
             </nav>
 

@@ -167,7 +167,8 @@ export const fetchJson = async (urlOrPath, opts = {}) => {
     body,
     timeoutMs = 45000,
     parseJson = true,
-    keepalive = false
+    keepalive = false,
+    credentials = 'same-origin'
   } = opts;
 
   const url = String(urlOrPath || '').startsWith('http') ? String(urlOrPath) : `${apiBase}${urlOrPath}`;
@@ -181,6 +182,7 @@ export const fetchJson = async (urlOrPath, opts = {}) => {
       headers,
       body,
       keepalive,
+      credentials,
       ...(ctrl ? { signal: ctrl.signal } : {})
     });
 

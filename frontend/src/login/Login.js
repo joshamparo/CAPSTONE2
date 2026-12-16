@@ -148,28 +148,24 @@ const Login = () => {
               });
               const session = authData?.session;
               if (!authError && session?.access_token && authData?.user?.email) {
-                const patientEmail = String(authData.user.email).trim().toLowerCase();
                 credentialFailure = false;
-                const check = await fetch(`${API_BASE}/api/patient-portal/profile`, {
+                const check = await fetch(`${API_BASE}/api/patient-portal/otp/request`, {
+                  method: 'POST',
+                  credentials: 'include',
                   headers: { Authorization: `Bearer ${session.access_token}` },
                   signal: controller.signal
                 });
                 if (check.ok) {
-                  const profile = await check.json();
-                  localStorage.setItem('currentUser', JSON.stringify({
-                    id: profile.id,
-                    patientId: profile.id,
+                  const challenge = await check.json();
+                  localStorage.removeItem('currentUser');
+                  sessionStorage.setItem('patientOtpChallenge', JSON.stringify({
+                    ...challenge,
                     authUserId: authData.user.id,
-                    authProvider: 'supabase',
-                    email: patientEmail,
-                    name: `${profile.first_name || ''} ${profile.last_name || ''}`.trim(),
-                    role: 'patient',
-                    sessionToken: session.access_token
                   }));
                   setLoginAttempts(0);
                   localStorage.removeItem('loginAttempts');
                   localStorage.removeItem('loginLockoutTime');
-                  navigate('/patient', { replace: true });
+                  navigate('/patient-verify', { replace: true });
                   return;
                 }
                 await supabase.auth.signOut({ scope: 'local' });

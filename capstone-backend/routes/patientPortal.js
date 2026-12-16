@@ -3,9 +3,16 @@ const prisma = require('../utils/prisma');
 const requireRole = require('../middleware/requireRole');
 const { resolveOwnedPatient } = require('../utils/patientOwnership');
 const { sendError } = require('../utils/httpErrors');
+const security = require('../utils/patientWebSecurity');
+const { createRateLimiter } = require('../utils/rateLimit');
 
+router.use(security.webOrigin);
+router.post('/logout', security.logout);
 router.use(requireRole(['patient']));
-router.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+router.use(security.requireAppSession);
+router.post('/otp/request', createRateLimiter({ max: 10 }), security.requestCode);
+router.post('/otp/verify', createRateLimiter({ max: 30 }), security.verifyCode);
+router.use(security.requireVerifiedWebSession);
 
 router.get('/profile', async (req, res) => {
   try {
@@ -29,7 +36,7 @@ router.get('/appointments', async (req, res) => {
     if (!['all', 'pending', 'confirmed', 'completed', 'cancelled'].includes(filter)) {
       return res.status(400).json({ message: 'Choose a valid appointment status.' });
     }
-    const pageSize = 10;
+    const pageSize = 5;
     // Some app bookings retain the Supabase UUID while older clinical profiles
     // use a different UUID. Both IDs here come from verified server identity.
     const authUserId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(req.auth.authUserId || '')) ? req.auth.authUserId : null;

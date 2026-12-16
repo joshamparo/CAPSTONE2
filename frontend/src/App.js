@@ -7,6 +7,7 @@ import ProtectedRoute from './login/ProtectedRoute';
 const HomePage = lazy(() => import('./homepage/HomePage'));
 const Login = lazy(() => import('./login/Login'));
 const OtpPage = lazy(() => import('./login/OtpPage'));
+const PatientOtpPage = lazy(() => import('./login/PatientOtpPage'));
 const AdminDashboard = lazy(() => import('./Admin/AdminDashboard'));
 const PatientDashboard = lazy(() => import('./Patient/PatientDashboard'));
 const StaffDashboard = lazy(() => import('./Staff/StaffDashboard'));
@@ -358,6 +359,7 @@ function AppShell() {
         
         {/* Verification Route */}
         <Route path="/otp" element={<OtpPage />} />
+        <Route path="/patient-verify" element={<PatientOtpPage />} />
 
         {/* Account Recovery */}
         <Route path="/recovery" element={<Recovery />} />
