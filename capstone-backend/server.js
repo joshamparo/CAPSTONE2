@@ -305,6 +305,7 @@ const systemSettingsRoutes = require('./routes/systemSettings');
 const doctorChatRoutes = require('./routes/doctorChat');
 const emailRoutes = require('./routes/email');
 
+app.use('/api/staff-registration-options', require('./routes/staffRegistrationOptions'));
 app.use('/api/staff', staffRoutes);
 app.use('/api/patient-auth', patientAuthRoutes);
 app.use('/api/patient-portal', require('./routes/patientPortal'));

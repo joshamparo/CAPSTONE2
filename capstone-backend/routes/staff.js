@@ -1,3 +1,4 @@
+const registrationCatalog = require('../utils/staffRegistrationCatalog');
 const router = require('express').Router();
 const bcrypt = require('bcryptjs');
 const { nonAdminProfileFieldError } = require('../utils/profileUpdateAccess');
@@ -791,6 +792,7 @@ router.post('/avatar', requireRole(STAFF_ACCOUNT_TYPES), upload.single('avatar')
 // CREATE Staff/Nurse/Doctor
 router.post('/', requireRole(['admin']), async (req, res) => {
     try {
+        const classification = await registrationCatalog.resolve(req.body);
         const {
             firstName,
             lastName,
@@ -815,7 +817,7 @@ router.post('/', requireRole(['admin']), async (req, res) => {
             linkedDoctorId
         } = req.body;
 
-        const normalizedAccountType = String(accountType || 'staff').trim().toLowerCase();
+        const normalizedAccountType = classification?.accessTemplate || String(accountType || 'staff').trim().toLowerCase();
 
         // ---- Backend required + format validations (belt-and-suspenders against direct API calls) ----
         const errors = [];
@@ -981,7 +983,7 @@ router.post('/', requireRole(['admin']), async (req, res) => {
                 }
             }
 
-            const savedAcc = await prisma.accounts.create({
+            const savedAcc = await registrationCatalog.create(prisma, 'accounts', {
                 data: {
                     name,
                     email: emailClean || null,
@@ -991,7 +993,7 @@ router.post('/', requireRole(['admin']), async (req, res) => {
                     reset_password_token: invitation.tokenHash,
                     reset_password_expires: invitation.expiresAt
                 }
-            });
+            }, classification, req.auth, linkedDoctorIdRaw);
 
             if (normalizedAccountType === 'doctor_secretary' && linkedDoctorIdRaw) {
                 await prisma.$executeRawUnsafe(
@@ -1029,7 +1031,7 @@ router.post('/', requireRole(['admin']), async (req, res) => {
                 status: 'Offline'
             };
             try {
-                const savedDoc = await prisma.staff.create({ data });
+                const savedDoc = await registrationCatalog.create(prisma, 'staff', { data }, classification, req.auth);
                 const delivery = await deliverStaffInvitation({ name: accountName, email: emailClean, rawToken: invitation.token });
                 return res.status(201).json({ ...safeAccountResponse(savedDoc), ...delivery, requiresActivation: true });
             } catch (e) {
@@ -1038,7 +1040,7 @@ router.post('/', requireRole(['admin']), async (req, res) => {
                     staffAccountTypeConstraintEnsured = false;
                     staffAccountTypeConstraintPromise = null;
                     await ensureStaffAccountTypeConstraint();
-                    const savedDoc = await prisma.staff.create({ data });
+                    const savedDoc = await registrationCatalog.create(prisma, 'staff', { data }, classification, req.auth);
                     const delivery = await deliverStaffInvitation({ name: accountName, email: emailClean, rawToken: invitation.token });
                     return res.status(201).json({ ...safeAccountResponse(savedDoc), ...delivery, requiresActivation: true });
                 }
@@ -1066,7 +1068,8 @@ router.post('/', requireRole(['admin']), async (req, res) => {
         };
 
         if (modelType === 'nurses') {
-            data.department = department || specialization || undefined;
+            data.department = classification?.routingDepartment || department || specialization || undefined;
+            if (classification?.routingDepartment) data.specialization = classification.routingDepartment;
         }
 
         if (modelType === 'doctors') {
@@ -1076,7 +1079,7 @@ router.post('/', requireRole(['admin']), async (req, res) => {
         if (dateOfBirth) data.date_of_birth = new Date(dateOfBirth);
         if (dateHired) data.date_hired = new Date(dateHired);
 
-        const savedDoc = await prisma[modelType].create({ data });
+        const savedDoc = await registrationCatalog.create(prisma, modelType, { data }, classification, req.auth);
         
         const delivery = await deliverStaffInvitation({ name: accountName, email: emailClean, rawToken: invitation.token });
         return res.status(201).json({ ...safeAccountResponse(savedDoc), ...delivery, requiresActivation: true });
@@ -1258,6 +1261,8 @@ router.get('/', requireRole(['admin']), async (req, res) => {
                     orderBy: { id: 'desc' }
                 }).catch(() => [])
             ]);
+
+            await registrationCatalog.decorate([['staff', staff], ['nurses', nurses], ['doctors', doctors], ['accounts', accounts]]);
 
             const linkedIds = Array.from(new Set((accounts || []).map((a) => String(a.linked_doctor_id || '')).filter(Boolean)));
             const linkedDocs = linkedIds.length

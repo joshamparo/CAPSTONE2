@@ -1,3 +1,4 @@
+import useStaffRegistrationCatalog from './useStaffRegistrationCatalog';
 import ProfileCorrectionReview from './ProfileCorrectionReview';
 import React, { lazy, Suspense, useState, useEffect, useMemo, useRef } from "react";
 import { useNavigate } from "react-router-dom";
@@ -97,6 +98,7 @@ function matchesActivityLogFilter(log, filter) {
 
 function AdminDashboard() {
   const navigate = useNavigate();
+  const [view, setView] = useState("dashboard");
   const getAuthHeaders = () => {
     try {
       const currentUser = JSON.parse(localStorage.getItem('currentUser') || '{}');
@@ -147,45 +149,6 @@ function AdminDashboard() {
   const symptomInsightsSectionRef = useRef(null);
   const [symptomInsightsVisible, setSymptomInsightsVisible] = useState(false);
 
-  const specializationOptionsByRole = {
-    Doctor: [
-      'Surgery',
-      'Orthopedics',
-      'Anesthesia',
-      'Ophthalmology',
-      'Obstetrics-Gynecology',
-      'Pediatrics',
-      'Dermatology',
-      'Otolaryngology',
-      'Urology',
-      'Pathology',
-      'Radiology',
-      'Dental Medicine',
-      'Medicine'
-    ],
-    Nurse: [
-      'ER',
-      'OPD',
-      'PEDIA',
-      'MEDICINE',
-      'Laboratory',
-      'Video Consultation',
-      'ECG',
-      'Radiology',
-      'Physical Therapy',
-      'Dental Clinic',
-      'Surgery (Minor)',
-      'Anesthesia',
-      'Otolaryngology (ENT)',
-      'Pathology',
-      'Orthopedics'
-    ],
-    Pharmacist: ['Pharmacy Management'],
-    'Office Staff': ['Cashier', 'Doctor Secretary'],
-    'Clinical Staff': ['MedTech', 'Radiographer', 'ECG Operator', 'Physical Therapist'],
-    Staff: ['Cashier', 'Doctor Secretary']
-  };
-
   const STAFF_ROLE_LABEL_BY_KEY = {
     doctor: 'Doctor',
     nurse: 'Nurse',
@@ -226,7 +189,7 @@ function AdminDashboard() {
       } else key = 'staff';
     }
     if (!key || !STAFF_ROLE_LABEL_BY_KEY[key]) key = 'staff';
-    return { key, label: STAFF_ROLE_LABEL_BY_KEY[key] };
+    return { key, label: s.registrationRoleName || STAFF_ROLE_LABEL_BY_KEY[key] };
   }
 
   function getStaffEditClassification(staff) {
@@ -310,6 +273,10 @@ function AdminDashboard() {
     postalCode: '',
   };
   const [staffFormData, setStaffFormData] = useState(initialStaffFormData);
+  const registrationCatalog = useStaffRegistrationCatalog(view === 'register-staff', staffFormData, setStaffFormData);
+  const specializationOptionsByRole = registrationCatalog.specializations;
+  const registrationRoleFamily = registrationCatalog.family;
+  const registrationAccess = registrationCatalog.access;
 
   const handleStaffFormChange = (e) => {
     const { name, value } = e.target;
@@ -324,11 +291,11 @@ function AdminDashboard() {
         next.linkedDoctorId = '';
         next.department = '';
       }
-      if (name === 'specialization' && (value !== "Doctor's Secretary" && value !== 'Doctor Secretary')) {
+      if (name === 'specialization' && registrationCatalog.accessFor(next.role, value) !== 'doctor_secretary') {
         next.linkedDoctorId = '';
       }
       if (name === 'specialization') {
-        const isMedicineDoctor = String(next.role || '').trim() === 'Doctor' && String(value || '').trim() === 'Medicine';
+        const isMedicineDoctor = registrationCatalog.accessFor(next.role, value) === 'doctor' && String(value || '').trim().toLowerCase() === 'medicine';
         if (!isMedicineDoctor) next.department = '';
       }
       return next;
@@ -346,8 +313,7 @@ function AdminDashboard() {
 
   useEffect(() => {
     const spec = String(staffFormData.specialization || '').trim();
-    const isDoctorSecretary = ['Office Staff', 'Staff'].includes(String(staffFormData.role || '').trim()) &&
-      (spec === "Doctor's Secretary" || spec === 'Doctor Secretary');
+    const isDoctorSecretary = registrationAccess === 'doctor_secretary';
     if (!isDoctorSecretary) return;
 
     let cancelled = false;
@@ -377,7 +343,7 @@ function AdminDashboard() {
 
     run();
     return () => { cancelled = true; };
-  }, [staffFormData.role, staffFormData.specialization]);
+  }, [staffFormData.role, staffFormData.specialization, registrationAccess]);
   // Admin To-Do List State
   const [adminTodos, setAdminTodos] = useState(() => {
     const saved = localStorage.getItem('adminTodos');
@@ -426,7 +392,7 @@ function AdminDashboard() {
   const handleToggleTodo = (id) => setAdminTodos(adminTodos.map(todo => todo.id === id ? { ...todo, completed: !todo.completed } : todo));
   const handleDeleteTodo = (id) => setAdminTodos(adminTodos.filter(todo => todo.id !== id));
 
-  const [view, setView] = useState("dashboard");
+
 
   const toDateInput = (d) => {
     const dt = d instanceof Date ? d : new Date(d);
@@ -3341,30 +3307,10 @@ function AdminDashboard() {
         postalCode: resolvedPostalCode
       };
       
-      // Map role to accountType
-      if (newUser.role === 'Nurse') newUser.accountType = 'nurse';
-      else if (newUser.role === 'Doctor') newUser.accountType = 'doctor';
-      else if (newUser.role === 'Admin') newUser.accountType = 'admin';
-      else if (newUser.role === 'Pharmacist') newUser.accountType = 'pharmacist';
-      else if (newUser.role === 'Clinical Staff') {
-        const spec = String(newUser.specialization || '').trim();
-        if (spec === 'MedTech' || spec === 'Medtechs') newUser.accountType = 'medtech';
-        else if (spec === 'Radiographer' || spec === 'Radiographer (X-ray)') newUser.accountType = 'radiographer';
-        else if (spec === 'ECG Operator') newUser.accountType = 'ecg_operator';
-        else if (spec === 'Physical Therapist') newUser.accountType = 'physical_therapist';
-        else newUser.accountType = 'staff';
-      }
-      else if (['Office Staff', 'Staff'].includes(newUser.role) && String(newUser.specialization || '').trim() === 'Cashier') newUser.accountType = 'cashier';
-      else if (['Office Staff', 'Staff'].includes(newUser.role)) {
-        const spec = String(newUser.specialization || '').trim();
-        if (spec === 'Doctor Secretary' || spec === "Doctor's Secretary") newUser.accountType = 'doctor_secretary';
-        else newUser.accountType = 'staff';
-      }
-      else newUser.accountType = 'staff'; // Fallback
-
-      if (newUser.role === 'Nurse') {
-        newUser.department = newUser.specialization;
-      }
+      if (!registrationCatalog.ready) throw new Error('Load valid role and specialization options before registering.');
+      newUser.registrationRoleId = registrationCatalog.selectedRole.id;
+      newUser.accountType = registrationCatalog.selectedSpec.accessTemplate;
+      if (newUser.accountType === 'nurse') newUser.department = registrationCatalog.selectedSpec.routingDepartment;
 
       const errors = [];
       const isValidPHPhone = (v) => /^(\+?63\s?|0)9\d{9}$/.test(String(clean(v)).replace(/[\s\-()]/g, ''));
@@ -3401,8 +3347,7 @@ function AdminDashboard() {
         if (!clean(newUser.department)) errors.push("Department is required for Medicine doctors (ER or OPD/Medicine).");
       }
       const specClean = clean(newUser.specialization);
-      const isDocSec = ['Office Staff', 'Staff'].includes(String(newUser.role || '')) &&
-        (specClean === "Doctor's Secretary" || specClean === 'Doctor Secretary');
+      const isDocSec = newUser.accountType === 'doctor_secretary';
       if (isDocSec && !clean(newUser.linkedDoctorId)) errors.push("Linked Doctor is required for Doctor Secretary.");
 
       
@@ -3547,6 +3492,7 @@ function AdminDashboard() {
   };
 
   const isValidRegisterStep = useMemo(() => {
+    if (!registrationCatalog.ready) return false;
     const clean = (v) => String(v || "").trim();
     {
       if (!clean(staffFormData.firstName) || clean(staffFormData.firstName).length < 2) return false;
@@ -3579,15 +3525,14 @@ function AdminDashboard() {
       if (hireMonthDiff < 0 || (hireMonthDiff === 0 && hired.getDate() < dob.getDate())) ageAtHire -= 1;
       if (ageAtHire < 18) return false;
       const medicalRoles = ['Doctor', 'Nurse', 'Pharmacist'];
-      if (medicalRoles.includes(clean(staffFormData.role))) {
+      if (medicalRoles.includes(registrationRoleFamily)) {
         if (!/^\d{7}$/.test(clean(staffFormData.medicalLicenseNumber))) return false;
       }
       if (clean(staffFormData.role) && !clean(staffFormData.specialization)) return false;
-      const isMedicineDoctor = clean(staffFormData.role) === 'Doctor' && clean(staffFormData.specialization) === 'Medicine';
+      const isMedicineDoctor = registrationAccess === 'doctor' && clean(staffFormData.specialization).toLowerCase() === 'medicine';
       if (isMedicineDoctor && !clean(staffFormData.department)) return false;
       const specClean = clean(staffFormData.specialization);
-      const isDoctorSecretary = ['Office Staff', 'Staff'].includes(clean(staffFormData.role)) &&
-        (specClean === "Doctor's Secretary" || specClean === 'Doctor Secretary');
+      const isDoctorSecretary = registrationAccess === 'doctor_secretary';
       if (isDoctorSecretary && !clean(staffFormData.linkedDoctorId)) return false;
     }
     {
@@ -3604,12 +3549,13 @@ function AdminDashboard() {
       if (!cityForStep || cityForStep.length < 2) return false;
     }
     return true;
-  }, [staffFormData, selectedCity]);
+  }, [staffFormData, selectedCity, registrationAccess, registrationRoleFamily, registrationCatalog.ready]);
 
   // Dynamic UX: show EXACT reasons why button is disabled (so user never guesses)
   const registerStepBlockers = useMemo(() => {
     const clean = (v) => String(v || "").trim();
     const blockers = [];
+    if (!registrationCatalog.ready) blockers.push("Valid role and specialization options");
     {
       if (!clean(staffFormData.firstName) || clean(staffFormData.firstName).length < 2) blockers.push("First Name (min 2 letters)");
       if (!clean(staffFormData.middleName) || clean(staffFormData.middleName).length < 2) blockers.push("Middle Name (min 2 letters)");
@@ -3650,15 +3596,14 @@ function AdminDashboard() {
         }
       }
       const medicalRoles = ['Doctor', 'Nurse', 'Pharmacist'];
-      if (medicalRoles.includes(clean(staffFormData.role))) {
+      if (medicalRoles.includes(registrationRoleFamily)) {
         if (!/^\d{7}$/.test(clean(staffFormData.medicalLicenseNumber))) blockers.push("Medical License # (7 digits)");
       }
       if (clean(staffFormData.role) && !clean(staffFormData.specialization)) blockers.push("Specialization");
-      const isMedicineDoctor = clean(staffFormData.role) === 'Doctor' && clean(staffFormData.specialization) === 'Medicine';
+      const isMedicineDoctor = registrationAccess === 'doctor' && clean(staffFormData.specialization).toLowerCase() === 'medicine';
       if (isMedicineDoctor && !clean(staffFormData.department)) blockers.push("Department (ER / OPD-Medicine)");
       const specClean = clean(staffFormData.specialization);
-      const isDoctorSecretary = ['Office Staff', 'Staff'].includes(clean(staffFormData.role)) &&
-        (specClean === "Doctor's Secretary" || specClean === 'Doctor Secretary');
+      const isDoctorSecretary = registrationAccess === 'doctor_secretary';
       if (isDoctorSecretary && !clean(staffFormData.linkedDoctorId)) blockers.push("Linked Doctor");
     }
     {
@@ -3676,7 +3621,7 @@ function AdminDashboard() {
       if (!cityStep || cityStep.length < 2) blockers.push("City / Municipality");
     }
     return blockers;
-  }, [staffFormData, selectedCity]);
+  }, [staffFormData, selectedCity, registrationAccess, registrationRoleFamily, registrationCatalog.ready]);
 
   const handleNextStep = () => {
     setCreateStaffError(""); // Clear previous errors
@@ -3737,7 +3682,7 @@ function AdminDashboard() {
         }
 
         const medicalRoles = ['Doctor', 'Nurse', 'Pharmacist'];
-        if (medicalRoles.includes(staffFormData.role)) {
+        if (medicalRoles.includes(registrationRoleFamily)) {
             if (!clean(staffFormData.medicalLicenseNumber) || !/^\d{7}$/.test(clean(staffFormData.medicalLicenseNumber))) {
               errors.push("Medical License Number must be exactly 7 digits for this role.");
             }
@@ -3745,13 +3690,12 @@ function AdminDashboard() {
         if (staffFormData.role && !clean(staffFormData.specialization)) {
           errors.push("Specialization is required.");
         }
-        const isMedicineDoctor = clean(staffFormData.role) === 'Doctor' && clean(staffFormData.specialization) === 'Medicine';
+        const isMedicineDoctor = registrationAccess === 'doctor' && clean(staffFormData.specialization).toLowerCase() === 'medicine';
         if (isMedicineDoctor && !clean(staffFormData.department)) {
           errors.push("Department is required for Medicine doctors (ER or OPD/Medicine).");
         }
         const specClean = clean(staffFormData.specialization);
-        const isDoctorSecretary = ['Office Staff', 'Staff'].includes(clean(staffFormData.role)) &&
-          (specClean === "Doctor's Secretary" || specClean === 'Doctor Secretary');
+        const isDoctorSecretary = registrationAccess === 'doctor_secretary';
         if (isDoctorSecretary && !clean(staffFormData.linkedDoctorId)) {
           errors.push("Linked Doctor is required for Doctor Secretary.");
         }
@@ -6469,18 +6413,21 @@ function AdminDashboard() {
                     <label>Role</label>
                     <select 
                       className="white-input" 
-                      name="role" 
+                      name="role"
                       value={staffFormData.role}
-                      onChange={handleStaffFormChange}
+                      disabled={registrationCatalog.loading || Boolean(registrationCatalog.error)}
+                      onChange={event => event.target.value === '__add_role__' ? registrationCatalog.openRole() : handleStaffFormChange(event)}
                       required
                     >
                       <option value="">Select Staff Role</option>
-                      <option value="Doctor">Doctor</option>
-                      <option value="Nurse">Nurse</option>
-                      <option value="Pharmacist">Pharmacist</option>
-                      <option value="Office Staff">Office Staff</option>
-                      <option value="Clinical Staff">Clinical Staff</option>
+                      {registrationCatalog.data.roles.map(role => <option key={role.id} value={role.name}>{role.name}</option>)}
+                      <option value="__add_role__">+ Add role…</option>
                     </select>
+                    {registrationCatalog.dialog}
+                    {registrationCatalog.loading && <p className="staff-catalog-info" role="status">Loading registration options…</p>}
+                    {registrationCatalog.error && <p className="staff-catalog-error" role="alert">{registrationCatalog.error} <button type="button" onClick={registrationCatalog.reload}>Retry</button></p>}
+                    {registrationCatalog.notice && <p className="staff-catalog-info" role="status">{registrationCatalog.notice}</p>}
+                    {registrationCatalog.selectedRole && <p className="staff-catalog-info">Access: {registrationCatalog.data.templates.find(item => item.key === registrationAccess)?.label || 'Choose specialization'}</p>}
                   </div>
 
                   <div className="input-group">
@@ -6505,19 +6452,21 @@ function AdminDashboard() {
                       name="specialization"
                       className="white-input" 
                       value={staffFormData.specialization}
-                      onChange={handleStaffFormChange}
+                      onChange={event => event.target.value === '__add_specialization__' ? registrationCatalog.openSpecialization() : handleStaffFormChange(event)}
                       required={Boolean(staffFormData.role)}
-                      disabled={!staffFormData.role}
+                      disabled={!registrationCatalog.selectedRole || registrationCatalog.loading || Boolean(registrationCatalog.error)}
                     >
                       <option value="">{staffFormData.role ? "Select Specialization" : "Select role first"}</option>
                       {(specializationOptionsByRole[staffFormData.role] || []).map((opt) => (
                         <option key={opt} value={opt}>{opt}</option>
                       ))}
+                      <option value="__add_specialization__">+ Add specialization…</option>
                     </select>
+                    {registrationCatalog.selectedSpec?.routingDepartment && <p className="staff-catalog-info">Nursing department access: {registrationCatalog.selectedSpec.routingDepartment}</p>}
                   </div>
 
-                  {(String(staffFormData.role || '').trim() === 'Doctor' &&
-                    String(staffFormData.specialization || '').trim() === 'Medicine') ? (
+                  {(registrationAccess === 'doctor' &&
+                    String(staffFormData.specialization || '').trim().toLowerCase() === 'medicine') ? (
                     <div className="input-group">
                       <label>Department <span style={{color: '#ef4444'}}>*</span></label>
                       <select
@@ -6539,8 +6488,7 @@ function AdminDashboard() {
 
                   {(() => {
                     const spec = String(staffFormData.specialization || '').trim();
-                    const show = ['Office Staff', 'Staff'].includes(String(staffFormData.role || '').trim()) &&
-                      (spec === "Doctor's Secretary" || spec === 'Doctor Secretary');
+                    const show = registrationAccess === 'doctor_secretary';
                     if (!show) return null;
                     return (
                     <>
@@ -7360,6 +7308,7 @@ function AdminDashboard() {
                           <td className="text-sm text-slate-600">{email}</td>
                           <td className="text-sm font-medium text-slate-700">
                             <div>{roleText}</div>
+                            {staff.registrationSpecialization && <div className="text-xs text-slate-500">{staff.registrationSpecialization}</div>}
                             {(roleInfo.key === 'doctor_secretary' && linkedDoctorName) ? (
                               <div className="text-xs text-slate-500">{linkedDoctorName}</div>
                             ) : null}
@@ -9120,6 +9069,7 @@ function AdminDashboard() {
                         <div className="staff-profile-sub">{email}</div>
                         <div className="staff-profile-tags">
                           <span className="staff-profile-tag">{roleText}</span>
+                          {viewingStaff.registrationSpecialization && <span className="staff-profile-tag">{viewingStaff.registrationSpecialization}</span>}
                           <span className={`staff-profile-tag ${String(status).toLowerCase() === 'online' ? 'online' : ''}`}>{status}</span>
                         </div>
                       </div>

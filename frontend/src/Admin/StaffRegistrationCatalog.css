@@ -1,0 +1,14 @@
+.staff-catalog-dialog { position: fixed; inset: 0; margin: auto; width: min(460px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow-y: auto; box-sizing: border-box; border: 1px solid #e2e8f0; border-radius: 16px; padding: 26px; background: white; color: #0f172a; font-family: 'Segoe UI', sans-serif; box-shadow: 0 24px 80px #0f172a33; }
+.staff-catalog-dialog::backdrop { background: #0f172a80; }
+.staff-catalog-dialog h2 { margin: 0 0 12px; font-size: 21px; }
+.staff-catalog-dialog p { color: #475569; font-size: 13px; line-height: 1.6; }
+.staff-catalog-dialog label { display: grid; gap: 8px; margin: 18px 0; font-size: 13px; font-weight: 600; }
+.staff-catalog-dialog input,.staff-catalog-dialog select { box-sizing: border-box; width: 100%; border: 1px solid #cbd5e1; border-radius: 9px; padding: 12px; font: inherit; background: white; color: #0f172a; }
+.staff-catalog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
+.staff-catalog-actions button { padding: 10px 18px; border: 1px solid #cbd5e1; border-radius: 8px; background: white; cursor: pointer; font: inherit; }
+.staff-catalog-actions .staff-catalog-primary { background: #c2410c; color: white; border-color: #c2410c; }
+.staff-catalog-actions button:disabled { opacity: .6; cursor: wait; }
+.staff-catalog-dialog :is(button,input,select):focus-visible { outline: 3px solid #fb923c; outline-offset: 2px; }
+.staff-catalog-dialog .staff-catalog-error,.staff-catalog-error { color: #991b1b; font-size: 13px; }
+.staff-catalog-note { padding: 12px; background: #fff7ed; border-radius: 8px; }
+.staff-catalog-info { margin: 7px 0 0; font-size: 12px; line-height: 1.5; color: #475569; }
