@@ -391,43 +391,29 @@ function normalizeTimeToHHMM(v) {
 }
 
 async function loadDoctorAvailabilityBlocks({ doctorId, date }) {
-  const docId = String(doctorId || '').trim();
-  const day = parseDateOnly(date);
-  if (!docId || !day) return { dayBlocked: false, ranges: [] };
-
-  try {
-    const rows = await prisma.$queryRaw(
-      Prisma.sql`
-        SELECT start_time, end_time
-        FROM public.doctor_availability
-        WHERE doctor_id = ${docId}::uuid
-          AND available_date = ${day}::date
-          AND is_available = false
-      `
-    );
-
-    const list = Array.isArray(rows) ? rows : [];
-    if (!list.length) return { dayBlocked: false, ranges: [] };
-
-    const ranges = [];
-    for (const r of list) {
-      const st = r?.start_time ? normalizeTimeToHHMM(r.start_time) : '';
-      const et = r?.end_time ? normalizeTimeToHHMM(r.end_time) : '';
-      if (!st || !et) return { dayBlocked: true, ranges: [] };
-      const sMin = minutesFromTimeStr(st);
-      const eMin = minutesFromTimeStr(et);
-      if (!Number.isFinite(sMin) || !Number.isFinite(eMin) || eMin <= sMin) return { dayBlocked: true, ranges: [] };
-      ranges.push([sMin, eMin]);
-    }
-
-    return { dayBlocked: false, ranges };
-  } catch (_) {
-    return { dayBlocked: false, ranges: [] };
+  if (!isUuid(doctorId)) return { dayBlocked: true, allowedTimes: new Set(), ranges: [] };
+  const { readRules, minutes } = require('../utils/weeklyDoctorSchedule');
+  const provider = await resolveVideoProviderById(doctorId);
+  if (provider?.providerType === 'physical_therapist') {
+    const { start, end, slotMinutes } = getSlotConfig();
+    const allowedTimes = new Set();
+    for (let t = minutes(start); t + slotMinutes <= minutes(end); t += slotMinutes) allowedTimes.add(timeStrFromMinutes(t));
+    return { dayBlocked: !allowedTimes.size, allowedTimes, ranges: [] };
   }
+  const rules = await readRules(doctorId, 'teleconsult');
+  const nowLocal = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 16);
+  const day = new Date(date + 'T00:00:00Z').getUTCDay();
+  const allowedTimes = new Set();
+  for (const r of rules.filter(r => r.active && Number(r.dayOfWeek) === day)) {
+    for (let t = minutes(r.startTime); t + Number(r.slotMinutes) <= minutes(r.endTime); t += Number(r.slotMinutes))
+      if (date + 'T' + timeStrFromMinutes(t) > nowLocal) allowedTimes.add(timeStrFromMinutes(t));
+  }
+  return { dayBlocked: !allowedTimes.size, allowedTimes, ranges: [] };
 }
 
 function isTimeBlockedByAvailability({ time, blocks }) {
-  if (!blocks) return false;
+  if (!blocks) return true;
+  if (blocks.allowedTimes) return !blocks.allowedTimes.has(parseTimeOnly(time));
   if (blocks.dayBlocked) return true;
   const t = parseTimeOnly(time);
   if (!t) return false;
@@ -471,6 +457,33 @@ router.get('/doctors/:id', requireRole(['doctor_secretary', 'admin', 'doctor']),
   } catch (e) {
     res.status(500).json({ message: 'Server error' });
   }
+});
+
+router.get('/availability', requireRole(['patient']), async (req, res) => {
+  try {
+    const from = parseDateOnly(req.query.from), to = parseDateOnly(req.query.to);
+    let doctorId = String(req.query.doctorId || '');
+    if (!isUuid(doctorId)) doctorId = await resolveDoctorUuidFromDoctorName(String(req.query.doctorName || ''));
+    if (!from || !to || !isUuid(doctorId)) return res.status(400).json({ message: 'Doctor and valid date range are required.' });
+    const count = Math.round((new Date(to) - new Date(from)) / 86400000);
+    if (count < 0 || count > 62) return res.status(400).json({ message: 'Choose a range of up to 62 days.' });
+    const provider = await resolveVideoProviderById(doctorId);
+    if (provider?.providerType === 'physical_therapist') return res.status(404).json({ message: 'Use provider slot availability.' });
+    const { readRules, listBookings, matchingRule } = require('../utils/weeklyDoctorSchedule');
+    const [rules, bookings] = await Promise.all([readRules(doctorId, 'teleconsult'), listBookings({ doctorId, mode: 'teleconsult', from, to })]);
+    const occupied = new Set(bookings.filter(b => b.appointment_time).map(b => new Date(b.appointment_date).toISOString().slice(0, 10) + 'T' + new Date(b.appointment_time).toISOString().slice(11, 16)));
+    const nowLocal = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 16);
+    const dates = [];
+    for (let n = 0; n <= count; n++) {
+      const date = new Date(new Date(from).getTime() + n * 86400000).toISOString().slice(0, 10);
+      const day = new Date(date + 'T00:00:00Z').getUTCDay();
+      for (let m = 0; m < 1440; m++) {
+        const t = timeStrFromMinutes(m);
+        if (date + 'T' + t > nowLocal && matchingRule(rules, day, t) && !occupied.has(date + 'T' + t)) { dates.push(date); break; }
+      }
+    }
+    res.json({ dates });
+  } catch (_) { res.status(503).json({ message: 'Unable to load availability. Please try again.' }); }
 });
 
 router.get('/slots', requireRole(['patient']), async (req, res) => {
@@ -518,7 +531,7 @@ router.get('/slots', requireRole(['patient']), async (req, res) => {
     const startMin = minutesFromTimeStr(start);
     const endMin = minutesFromTimeStr(end);
     const allTimes = [];
-    for (let m = startMin; m + slotMinutes <= endMin; m += slotMinutes) {
+    for (let m = 0; m < 24 * 60; m += 1) {
       allTimes.push(timeStrFromMinutes(m));
     }
 
@@ -536,7 +549,7 @@ router.get('/slots', requireRole(['patient']), async (req, res) => {
       if (!docUuid) {
         docUuid = await resolveDoctorUuidFromDoctorName(dn);
       }
-      const blocks = docUuid ? await loadDoctorAvailabilityBlocks({ doctorId: docUuid, date }) : { dayBlocked: false, ranges: [] };
+      const blocks = docUuid ? await loadDoctorAvailabilityBlocks({ doctorId: docUuid, date }) : { dayBlocked: true, ranges: [] };
       if (blocks.dayBlocked) return res.status(409).json({ message: 'Doctor is not available on this date.' });
       const booked = await getBookedTimesForDoctor(dn, date);
       const held = await getHeldTimesForDoctor(dn, date);
@@ -555,7 +568,7 @@ router.get('/slots', requireRole(['patient']), async (req, res) => {
 
     const getBlocksForDoctor = async (doc) => {
       const id = doc?.id ? String(doc.id) : '';
-      if (!id) return { dayBlocked: false, ranges: [] };
+      if (!id) return { dayBlocked: true, ranges: [] };
       if (blockCache.has(id)) return blockCache.get(id);
       const b = await loadDoctorAvailabilityBlocks({ doctorId: id, date });
       blockCache.set(id, b);
@@ -645,7 +658,7 @@ router.post('/holds', requireRole(['patient']), async (req, res) => {
         }
         if (!sharedReservation) return res.status(409).json({ message: 'No doctor available for that shared slot.' });
       } else {
-        if (docUuid && !dn) {
+        if (docUuid) {
           const provider = await resolveVideoProviderById(docUuid);
           if (provider) {
             docUuid = provider.id;
@@ -691,14 +704,16 @@ router.post('/holds', requireRole(['patient']), async (req, res) => {
       if (!docUuid) {
         docUuid = await resolveDoctorUuidFromDoctorName(dn);
       }
-      const blocks = docUuid ? await loadDoctorAvailabilityBlocks({ doctorId: docUuid, date: day }) : { dayBlocked: false, ranges: [] };
+      const blocks = docUuid ? await loadDoctorAvailabilityBlocks({ doctorId: docUuid, date: day }) : { dayBlocked: true, ranges: [] };
       if (isTimeBlockedByAvailability({ time: t, blocks })) return res.status(409).json({ message: 'Doctor is not available for that slot.' });
       const [booked, held] = await Promise.all([getBookedTimesForDoctor(dn, day), getHeldTimesForDoctor(dn, day)]);
       if (booked.has(t) || held.has(t)) return res.status(409).json({ message: 'Slot is no longer available.' });
     }
 
     const startAt = combineDateTime(day, t);
-    const { slotMinutes } = getSlotConfig();
+    const { matchingRule, readRules } = require('../utils/weeklyDoctorSchedule');
+    const weeklyRule = docUuid ? matchingRule(await readRules(docUuid, 'teleconsult'), new Date(day + 'T00:00:00Z').getUTCDay(), t) : null;
+    const slotMinutes = weeklyRule?.slotMinutes || getSlotConfig().slotMinutes;
     const endAt = new Date(startAt.getTime() + slotMinutes * 60 * 1000);
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
     const bookingRef = makeBookingRef();

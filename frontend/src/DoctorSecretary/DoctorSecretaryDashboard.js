@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Calendar, CheckCircle2, ChevronLeft, ChevronRight, ClipboardList, Download, Inbox, LayoutDashboard, Printer, RefreshCw, ShieldAlert, XCircle, User, Upload, Save, Eye, EyeOff, Search, CreditCard, WalletCards, Menu, X, HelpCircle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import AccountHeaderActions from '../components/AccountHeaderActions';
@@ -456,6 +456,7 @@ export default function DoctorSecretaryDashboard() {
     popup.document.close();
   };
 
+  const availabilityOriginalIds = useRef(null);
   const refreshAvailability = async ({ silent } = {}) => {
     if (!linkedDoctorId) {
       setAvailabilityRules([]);
@@ -463,19 +464,16 @@ export default function DoctorSecretaryDashboard() {
       setAvailabilityError('Your account is not linked to a doctor yet. Ask admin to set your linked doctor.');
       return;
     }
+    availabilityOriginalIds.current = null;
     if (!silent) setAvailabilityLoading(true);
     setAvailabilityError('');
     try {
       const now = new Date();
       const from = toDateInput(now);
       const to = toDateInput(new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000));
-      const [rules, exc] = await Promise.all([
-        fetchJson(`/api/doctors/${encodeURIComponent(linkedDoctorId)}/availability/rules?mode=onsite`, { apiBase: API_BASE, headers }),
-        fetchJson(
-          `/api/doctors/${encodeURIComponent(linkedDoctorId)}/availability/exceptions?mode=onsite&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
-          { apiBase: API_BASE, headers }
-        )
-      ]);
+      const rules = await fetchJson(`/api/doctors/${encodeURIComponent(linkedDoctorId)}/availability/rules?mode=onsite`, { apiBase: API_BASE, headers });
+      const exc = [];
+      availabilityOriginalIds.current = (Array.isArray(rules) ? rules : []).map(r => String(r.id));
       setAvailabilityRules(Array.isArray(rules) ? rules : []);
       setAvailabilityExceptions(Array.isArray(exc) ? exc : []);
     } catch (e) {
@@ -495,12 +493,6 @@ export default function DoctorSecretaryDashboard() {
       return;
     }
     const rules = (Array.isArray(availabilityRules) ? availabilityRules : []);
-    if (!rules.length) {
-      const msg = 'Add at least one weekly clinic-hours rule before saving.';
-      setAvailabilityError(msg);
-      pushToast({ type: 'error', message: msg });
-      return;
-    }
     for (let i = 0; i < rules.length; i++) {
       const r = rules[i];
       const d = Number(r.dayOfWeek);
@@ -548,8 +540,8 @@ export default function DoctorSecretaryDashboard() {
         pushToast({ type: 'error', message: msg });
         return;
       }
-      if (!Number.isInteger(max) || max < 1 || max > 50) {
-        const msg = `Rule #${i + 1}: Max per slot must be a whole number between 1 and 50.`;
+      if (!Number.isInteger(max) || max < 1 || max > 20) {
+        const msg = `Rule #${i + 1}: Max per slot must be a whole number between 1 and 20.`;
         setAvailabilityError(msg);
         pushToast({ type: 'error', message: msg });
         return;
@@ -560,6 +552,7 @@ export default function DoctorSecretaryDashboard() {
     try {
       const payload = {
         mode: 'onsite',
+        expectedRuleIds: availabilityOriginalIds.current,
         rules: rules.map((r) => ({
           dayOfWeek: Number(r.dayOfWeek),
           startTime: String(r.startTime || '').slice(0, 5),
@@ -602,106 +595,6 @@ export default function DoctorSecretaryDashboard() {
 
   const removeAvailabilityRule = (id) => {
     setAvailabilityRules((prev) => (Array.isArray(prev) ? prev : []).filter((r) => String(r.id) !== String(id)));
-  };
-
-  const addAvailabilityException = async () => {
-    if (!linkedDoctorId) {
-      const msg = 'Your account is not linked to a doctor yet. Ask admin to link your account first before adding availability exceptions.';
-      setAvailabilityError(msg);
-      pushToast({ type: 'error', message: msg });
-      return;
-    }
-    const date = String(availabilityAddException.date || '').trim();
-    if (!date) {
-      const msg = 'Select a date for the availability exception.';
-      setAvailabilityError(msg);
-      pushToast({ type: 'error', message: msg });
-      return;
-    }
-    const parsed = new Date(date);
-    if (Number.isNaN(parsed.getTime())) {
-      const msg = 'Enter a valid date for the availability exception.';
-      setAvailabilityError(msg);
-      pushToast({ type: 'error', message: msg });
-      return;
-    }
-    const startTime = String(availabilityAddException.startTime || '').trim();
-    const endTime = String(availabilityAddException.endTime || '').trim();
-    if (startTime || endTime) {
-      if (!/^\d{2}:\d{2}$/.test(startTime)) {
-        const msg = 'Enter a valid start time (HH:MM) or leave both start and end times blank to block the whole day.';
-        setAvailabilityError(msg);
-        pushToast({ type: 'error', message: msg });
-        return;
-      }
-      if (!/^\d{2}:\d{2}$/.test(endTime)) {
-        const msg = 'Enter a valid end time (HH:MM) or leave both start and end times blank to block the whole day.';
-        setAvailabilityError(msg);
-        pushToast({ type: 'error', message: msg });
-        return;
-      }
-      const [sh, sm] = startTime.split(':').map(v => parseInt(v, 10));
-      const [eh, em] = endTime.split(':').map(v => parseInt(v, 10));
-      if (sh > 23 || sm > 59 || eh > 23 || em > 59) {
-        const msg = 'Invalid exception time value (hours 0-23, minutes 0-59).';
-        setAvailabilityError(msg);
-        pushToast({ type: 'error', message: msg });
-        return;
-      }
-      if (eh * 60 + em <= sh * 60 + sm) {
-        const msg = 'Exception end time must be later than start time.';
-        setAvailabilityError(msg);
-        pushToast({ type: 'error', message: msg });
-        return;
-      }
-    }
-    setAvailabilitySaving(true);
-    setAvailabilityError('');
-    try {
-      await fetchJson(`/api/doctors/${encodeURIComponent(linkedDoctorId)}/availability/exceptions`, {
-        apiBase: API_BASE,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...headers },
-        body: JSON.stringify({
-          mode: 'onsite',
-          date,
-          startTime: startTime ? String(startTime).slice(0, 5) : '',
-          endTime: endTime ? String(endTime).slice(0, 5) : '',
-          note: availabilityAddException.note ? String(availabilityAddException.note).trim() : ''
-        })
-      });
-      setAvailabilityAddException({ date, startTime: '', endTime: '', note: '' });
-      await refreshAvailability({ silent: true });
-    } catch (e) {
-      setAvailabilityError(String(e.message || 'Failed to add exception.'));
-    } finally {
-      setAvailabilitySaving(false);
-    }
-  };
-
-  const deleteAvailabilityException = async (id) => {
-    if (!linkedDoctorId || !id) {
-      const msg = !linkedDoctorId
-        ? 'Your account is not linked to a doctor yet.'
-        : 'Invalid exception id.';
-      setAvailabilityError(msg);
-      pushToast({ type: 'error', message: msg });
-      return;
-    }
-    setAvailabilitySaving(true);
-    setAvailabilityError('');
-    try {
-      await fetchJson(`/api/doctors/${encodeURIComponent(linkedDoctorId)}/availability/exceptions/${encodeURIComponent(String(id))}`, {
-        apiBase: API_BASE,
-        method: 'DELETE',
-        headers
-      });
-      await refreshAvailability({ silent: true });
-    } catch (e) {
-      setAvailabilityError(String(e.message || 'Failed to delete exception.'));
-    } finally {
-      setAvailabilitySaving(false);
-    }
   };
 
   const serviceFeeMap = useMemo(() => {
@@ -2198,8 +2091,8 @@ export default function DoctorSecretaryDashboard() {
 
               <div className="sec-sales-panel" style={{ marginBottom: 16 }}>
                 <div className="sec-sales-head">
-                  <div><div className="sec-sales-title">Weekly Clinic Hours</div><div className="sec-sales-sub">Recurring onsite hours, slot length, and patient capacity for your linked doctor.</div></div>
-                  <button type="button" className="sec-btn primary" onClick={saveAvailabilityRules} disabled={availabilitySaving || !linkedDoctorId}><Save size={16} /> {availabilitySaving ? 'Saving Schedule…' : 'Save Schedule'}</button>
+                  <div><div className="sec-sales-title">Weekly Clinic Hours</div><div className="sec-sales-sub">Recurring onsite hours for your linked doctor. Days without hours are unavailable. Schedule changes must preserve existing appointments.</div></div>
+                  <button type="button" className="sec-btn primary" onClick={saveAvailabilityRules} disabled={availabilitySaving || availabilityLoading || !availabilityOriginalIds.current || !linkedDoctorId}><Save size={16} /> {availabilitySaving ? 'Saving Schedule…' : 'Save Schedule'}</button>
                 </div>
                 <div className="sec-form-grid" style={{ marginTop: 12 }}>
                   <div className="sec-field"><label>Day</label><select className="sec-input" value={availabilityAddRule.dayOfWeek} onChange={(e) => setAvailabilityAddRule((v) => ({ ...v, dayOfWeek: Number(e.target.value) }))}>{['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((day, index) => <option key={day} value={index}>{day}</option>)}</select></div>
@@ -2224,158 +2117,6 @@ export default function DoctorSecretaryDashboard() {
                 </table></div>
               </div>
 
-              <div className="sec-sales-panel">
-                <div className="sec-sales-head">
-                  <div>
-                    <div className="sec-sales-title">Blocked Dates</div>
-                    <div className="sec-sales-sub">Use the calendar to block dates (leave, holiday) or partial clinic hours.</div>
-                  </div>
-                </div>
-
-                {(() => {
-                  const safeExceptions = Array.isArray(availabilityExceptions) ? availabilityExceptions : [];
-                  const sortedExceptions = [...safeExceptions].sort((a, b) => String(a?.date || '').localeCompare(String(b?.date || '')));
-                  const blockedByDate = new Map(sortedExceptions.map((ex) => [String(ex?.date || '').slice(0, 10), ex]));
-
-                  const calendarMonthRaw = String(availabilityCalendarMonth || toDateInput(new Date()).slice(0, 7));
-                  const monthMatch = calendarMonthRaw.match(/^(\d{4})-(\d{2})$/);
-                  const calYear = monthMatch ? Number(monthMatch[1]) : new Date().getFullYear();
-                  const calMonth = monthMatch ? Math.max(1, Math.min(12, Number(monthMatch[2]))) : new Date().getMonth() + 1;
-                  const monthStart = new Date(calYear, calMonth - 1, 1);
-                  const monthEnd = new Date(calYear, calMonth, 0);
-                  const monthLabel = monthStart.toLocaleDateString('en-PH', { month: 'long', year: 'numeric' });
-                  const monthDateKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-
-                  const calendarCells = [];
-                  const leading = monthStart.getDay();
-                  for (let i = 0; i < leading; i += 1) calendarCells.push(null);
-                  for (let d = 1; d <= monthEnd.getDate(); d += 1) calendarCells.push(new Date(calYear, calMonth - 1, d));
-                  while (calendarCells.length % 7 !== 0) calendarCells.push(null);
-
-                  const selectedDateKey = String(availabilityAddException.date || '').slice(0, 10);
-                  const selectedBlocked = blockedByDate.get(selectedDateKey) || null;
-
-                  const prevMonth = () => {
-                    const dt = new Date(calYear, calMonth - 2, 1);
-                    setAvailabilityCalendarMonth(`${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`);
-                  };
-                  const nextMonth = () => {
-                    const dt = new Date(calYear, calMonth, 1);
-                    setAvailabilityCalendarMonth(`${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`);
-                  };
-
-                  return (
-                    <>
-                      <div style={{ marginTop: 12, border: '1px solid #e2e8f0', borderRadius: 12, padding: 12, background: '#f8fafc' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
-                          <button type="button" className="sec-btn ghost" onClick={prevMonth} disabled={availabilitySaving}>
-                            <ChevronLeft size={16} /> Prev
-                          </button>
-                          <div style={{ fontWeight: 900, color: '#0f172a' }}>{monthLabel}</div>
-                          <button type="button" className="sec-btn ghost" onClick={nextMonth} disabled={availabilitySaving}>
-                            Next <ChevronRight size={16} />
-                          </button>
-                        </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 6 }}>
-                          {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day) => (
-                            <div key={day} style={{ fontSize: 11, fontWeight: 900, color: '#64748b', textAlign: 'center', padding: '6px 0' }}>
-                              {day}
-                            </div>
-                          ))}
-                          {calendarCells.map((dt, idx) => {
-                            if (!dt) return <div key={`blank-${idx}`} />;
-                            const key = monthDateKey(dt);
-                            const isBlocked = blockedByDate.has(key);
-                            const isSelected = key === selectedDateKey;
-                            return (
-                              <button
-                                key={key}
-                                type="button"
-                                onClick={() => setAvailabilityAddException((v) => ({ ...v, date: key }))}
-                                disabled={!linkedDoctorId || availabilitySaving}
-                                style={{
-                                  borderRadius: 10,
-                                  border: isSelected ? '2px solid #f97316' : '1px solid #cbd5e1',
-                                  background: isBlocked ? '#fee2e2' : '#fff',
-                                  color: '#0f172a',
-                                  fontWeight: 800,
-                                  minHeight: 40,
-                                  cursor: linkedDoctorId ? 'pointer' : 'not-allowed',
-                                  position: 'relative'
-                                }}
-                                title={isBlocked ? 'Blocked' : 'Available'}
-                              >
-                                {dt.getDate()}
-                                {isBlocked ? <span style={{ position: 'absolute', top: 4, right: 6, fontSize: 10, color: '#b91c1c' }}>●</span> : null}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      <div className="sec-form-grid" style={{ marginTop: 12 }}>
-                        <div className="sec-field">
-                          <label>Date</label>
-                          <input className="sec-input" type="date" value={availabilityAddException.date} onChange={(e) => setAvailabilityAddException((v) => ({ ...v, date: e.target.value }))} />
-                        </div>
-                        <div className="sec-field">
-                          <label>Start (optional)</label>
-                          <input className="sec-input" type="time" value={availabilityAddException.startTime} onChange={(e) => setAvailabilityAddException((v) => ({ ...v, startTime: e.target.value }))} />
-                        </div>
-                        <div className="sec-field">
-                          <label>End (optional)</label>
-                          <input className="sec-input" type="time" value={availabilityAddException.endTime} onChange={(e) => setAvailabilityAddException((v) => ({ ...v, endTime: e.target.value }))} />
-                        </div>
-                        <div className="sec-field sec-field-full">
-                          <label>Note</label>
-                          <input className="sec-input" value={availabilityAddException.note} onChange={(e) => setAvailabilityAddException((v) => ({ ...v, note: e.target.value }))} placeholder="e.g. Leave / Holiday / Half-day clinic" />
-                        </div>
-                        <div className="sec-field sec-field-full" style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
-                          <button type="button" className="sec-btn primary" onClick={addAvailabilityException} disabled={availabilitySaving || !linkedDoctorId}>
-                            <Save size={16} /> Block Selected Date
-                          </button>
-                          <button type="button" className="sec-btn ghost" onClick={() => selectedBlocked && deleteAvailabilityException(selectedBlocked.id)} disabled={availabilitySaving || !selectedBlocked}>
-                            <XCircle size={16} /> Unblock
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="sec-table-wrap" style={{ marginTop: 12 }}>
-                        <table className="sec-table">
-                          <thead>
-                            <tr>
-                              <th style={{ width: '140px' }}>Date</th>
-                              <th style={{ width: '120px' }}>Start</th>
-                              <th style={{ width: '120px' }}>End</th>
-                              <th>Note</th>
-                              <th style={{ width: '130px', textAlign: 'right' }}>Action</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {sortedExceptions.length === 0 ? (
-                              <tr><td colSpan="5" className="sec-empty">No blocked dates yet.</td></tr>
-                            ) : (
-                              sortedExceptions.map((e) => (
-                                <tr key={String(e.id)}>
-                                  <td>{fmtDate(e.date)}</td>
-                                  <td>{e.startTime ? String(e.startTime).slice(0, 5) : '—'}</td>
-                                  <td>{e.endTime ? String(e.endTime).slice(0, 5) : '—'}</td>
-                                  <td>{String(e.note || '').trim() || '—'}</td>
-                                  <td style={{ textAlign: 'right' }}>
-                                    <button type="button" className="sec-btn ghost" onClick={() => deleteAvailabilityException(e.id)} disabled={availabilitySaving}>
-                                      <XCircle size={16} /> Delete
-                                    </button>
-                                  </td>
-                                </tr>
-                              ))
-                            )}
-                          </tbody>
-                        </table>
-                      </div>
-                    </>
-                  );
-                })()}
-              </div>
             </div>
           ) : activeTab === 'profile' ? (
             <div className="sec-profile-module">

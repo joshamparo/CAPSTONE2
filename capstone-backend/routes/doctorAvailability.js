@@ -3,6 +3,7 @@ const router = express.Router();
 const { Prisma } = require('@prisma/client');
 const prisma = require('../utils/prisma');
 const requireRole = require('../middleware/requireRole');
+const weeklySchedule = require('../utils/weeklyDoctorSchedule');
 const { sendError } = require('../utils/httpErrors');
 const { normalizeEmail, parseLimit, parseOffset, parseDate } = require('../utils/normalize');
 const { createClient } = require('@supabase/supabase-js');
@@ -32,12 +33,7 @@ function isUuid(v) {
 
 function toTimeStr(value) {
   const raw = String(value || '').trim();
-  if (!raw) return '';
-  const m = raw.match(/^(\d{1,2}):(\d{2})/);
-  if (!m) return '';
-  const hh = Math.max(0, Math.min(23, parseInt(m[1], 10)));
-  const mm = Math.max(0, Math.min(59, parseInt(m[2], 10)));
-  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(raw) ? raw : '';
 }
 
 function timeToMinutes(time) {
@@ -72,128 +68,15 @@ function getSupabaseAdmin() {
   return supabaseAdmin;
 }
 
-async function loadBlockedDatesSupabase({ doctorId, from, to }) {
-  const sb = getSupabaseAdmin();
-  if (!sb) return null;
-  const { data, error } = await sb
-    .from('doctor_availability')
-    .select('id, doctor_id, available_date, start_time, end_time, is_available, reason')
-    .eq('doctor_id', doctorId)
-    .eq('is_available', false)
-    .gte('available_date', from)
-    .lte('available_date', to)
-    .order('available_date', { ascending: true });
-  if (error) throw new Error(error.message || 'Supabase read failed');
-  return Array.isArray(data) ? data : [];
-}
 
-async function upsertBlockedDateSupabase({ doctorId, date, startTime, endTime, reason }) {
-  const sb = getSupabaseAdmin();
-  if (!sb) return null;
 
-  const { data: existing, error: existingErr } = await sb
-    .from('doctor_availability')
-    .select('id')
-    .eq('doctor_id', doctorId)
-    .eq('available_date', date)
-    .order('id', { ascending: false })
-    .limit(1);
-  if (existingErr) throw new Error(existingErr.message || 'Supabase lookup failed');
-  const row = Array.isArray(existing) ? existing[0] : null;
 
-  if (row?.id != null) {
-    const { data, error } = await sb
-      .from('doctor_availability')
-      .update({
-        start_time: startTime,
-        end_time: endTime,
-        is_available: false,
-        reason: reason ?? null
-      })
-      .eq('id', row.id)
-      .eq('doctor_id', doctorId)
-      .select('id, doctor_id, available_date, start_time, end_time, is_available, reason')
-      .limit(1);
-    if (error) throw new Error(error.message || 'Supabase update failed');
-    return Array.isArray(data) ? data[0] : null;
-  }
 
-  const { data, error } = await sb
-    .from('doctor_availability')
-    .insert([
-      {
-        doctor_id: doctorId,
-        available_date: date,
-        start_time: startTime,
-        end_time: endTime,
-        is_available: false,
-        reason: reason ?? null
-      }
-    ])
-    .select('id, doctor_id, available_date, start_time, end_time, is_available, reason')
-    .limit(1);
-  if (error) throw new Error(error.message || 'Supabase insert failed');
-  return Array.isArray(data) ? data[0] : null;
-}
 
-async function upsertBlockedDatesSupabaseBulk({ doctorIds, date, startTime, endTime, reason }) {
-  const sb = getSupabaseAdmin();
-  if (!sb) return null;
-  const list = (Array.isArray(doctorIds) ? doctorIds : []).map((id) => String(id || '').trim()).filter(Boolean);
-  if (!list.length) return [];
 
-  const rows = list.map((doctorId) => ({
-    doctor_id: doctorId,
-    available_date: date,
-    start_time: startTime,
-    end_time: endTime,
-    is_available: false,
-    reason: reason ?? null
-  }));
 
-  const canUpsert = typeof sb.from('doctor_availability').upsert === 'function';
-  if (canUpsert) {
-    const { data, error } = await sb
-      .from('doctor_availability')
-      .upsert(rows, { onConflict: 'doctor_id,available_date' })
-      .select('id, doctor_id, available_date, start_time, end_time, is_available, reason');
-    if (error) throw new Error(error.message || 'Supabase bulk upsert failed');
-    return Array.isArray(data) ? data : [];
-  }
 
-  const results = [];
-  for (const doctorId of list) {
-    const r = await upsertBlockedDateSupabase({ doctorId, date, startTime, endTime, reason });
-    if (r) results.push(r);
-  }
-  return results;
-}
 
-async function deleteBlockedDatesSupabaseBulk({ doctorIds, date }) {
-  const sb = getSupabaseAdmin();
-  if (!sb) return null;
-  const list = (Array.isArray(doctorIds) ? doctorIds : []).map((id) => String(id || '').trim()).filter(Boolean);
-  if (!list.length) return { ok: true };
-  const { error } = await sb
-    .from('doctor_availability')
-    .delete()
-    .in('doctor_id', list)
-    .eq('available_date', date);
-  if (error) throw new Error(error.message || 'Supabase bulk delete failed');
-  return { ok: true };
-}
-
-async function deleteBlockedDateSupabase({ doctorId, id }) {
-  const sb = getSupabaseAdmin();
-  if (!sb) return null;
-  const { error } = await sb
-    .from('doctor_availability')
-    .delete()
-    .eq('doctor_id', doctorId)
-    .eq('id', id);
-  if (error) throw new Error(error.message || 'Supabase delete failed');
-  return { ok: true };
-}
 
 async function ensureAvailabilityTables() {
   await prisma.$executeRawUnsafe(`
@@ -418,128 +301,28 @@ async function loadRules({ doctorId, mode }) {
         AND active = true
       ORDER BY day_of_week ASC, start_time ASC
     `
-  ).catch(() => []);
+  );
   return Array.isArray(rows) ? rows : [];
 }
 
-async function loadExceptions({ doctorId, mode, from, to }) {
-  await ensureAvailabilityTablesOnce();
-  const rows = await prisma.$queryRaw(
-    Prisma.sql`
-      SELECT
-        id::text AS id,
-        doctor_id AS "doctorId",
-        mode,
-        date AS date,
-        to_char(start_time, 'HH24:MI') AS "startTime",
-        to_char(end_time, 'HH24:MI') AS "endTime",
-        kind,
-        note
-      FROM public.doctor_availability_exceptions
-      WHERE doctor_id = ${String(doctorId)}::uuid
-        AND lower(mode) = ${String(mode || 'onsite').toLowerCase()}
-        AND date >= ${from}::date
-        AND date <= ${to}::date
-      ORDER BY date ASC, start_time ASC NULLS FIRST
-    `
-  ).catch(() => []);
-  return Array.isArray(rows) ? rows : [];
-}
+// Retired overrides: weekly rules are the only availability source.
+async function loadExceptions() { return []; }
 
-async function loadBlockedDates({ doctorId, from, to }) {
-  await ensureAvailabilityTablesOnce();
-  let rows = null;
-  let usedSupabase = false;
-  try {
-    rows = await loadBlockedDatesSupabase({ doctorId, from, to });
-    usedSupabase = true;
-  } catch (_) {
-    rows = null;
-  }
+// Retired overrides: weekly rules are the only availability source.
+async function loadBlockedDates() { return []; }
 
-  if (!rows) {
-    rows = await prisma
-      .$queryRaw(
-        Prisma.sql`
-          SELECT
-            id::text AS id,
-            doctor_id AS "doctorId",
-            available_date AS date,
-            to_char(start_time, 'HH24:MI') AS "startTime",
-            to_char(end_time, 'HH24:MI') AS "endTime",
-            reason
-          FROM public.doctor_availability
-          WHERE doctor_id = ${String(doctorId)}::uuid
-            AND available_date >= ${from}::date
-            AND available_date <= ${to}::date
-            AND is_available = false
-          ORDER BY available_date ASC
-        `
-      )
-      .catch(() => []);
-  }
+// Retired overrides: weekly rules are the only availability source.
+async function loadDateWindows() { return []; }
 
-  return (Array.isArray(rows) ? rows : []).map((row) => ({
-    id: String(row.id),
-    doctorId: String(row.doctorId || row.doctor_id || doctorId),
-    date: row.date || row.available_date,
-    startTime: row.startTime || (row.start_time ? String(row.start_time).slice(0, 5) : null) || null,
-    endTime: row.endTime || (row.end_time ? String(row.end_time).slice(0, 5) : null) || null,
-    reason: row.reason || null
-  }));
-}
-
-async function loadDateWindows({ doctorId, mode, from, to }) {
-  await ensureAvailabilityTablesOnce();
-  const rows = await prisma.$queryRaw(
-    Prisma.sql`
-      SELECT
-        id::text AS id,
-        doctor_id AS "doctorId",
-        mode,
-        date AS date,
-        to_char(start_time, 'HH24:MI') AS "startTime",
-        to_char(end_time, 'HH24:MI') AS "endTime",
-        slot_minutes AS "slotMinutes",
-        max_per_slot AS "maxPerSlot",
-        active
-      FROM public.doctor_availability_date_windows
-      WHERE doctor_id = ${String(doctorId)}::uuid
-        AND lower(mode) = ${String(mode || 'onsite').toLowerCase()}
-        AND active = true
-        AND date >= ${from}::date
-        AND date <= ${to}::date
-      ORDER BY date ASC, start_time ASC
-    `
-  ).catch(() => []);
-  return Array.isArray(rows) ? rows : [];
-}
-
-async function loadDayOffs({ doctorId, mode }) {
-  await ensureAvailabilityTablesOnce();
-  const rows = await prisma
-    .$queryRaw(
-      Prisma.sql`
-        SELECT day_of_week AS "dayOfWeek"
-        FROM public.doctor_availability_day_offs
-        WHERE doctor_id = ${String(doctorId)}::uuid
-          AND lower(mode) = ${String(mode || 'onsite').toLowerCase()}
-          AND active = true
-        ORDER BY day_of_week ASC
-      `
-    )
-    .catch(() => []);
-  const list = Array.isArray(rows) ? rows : [];
-  return list
-    .map((r) => Number(r?.dayOfWeek))
-    .filter((v) => Number.isFinite(v) && v >= 0 && v <= 6);
-}
+async function loadDayOffs() { return []; }
 
 function buildSlotListForDate({ date, rules, dateWindows, dayOffs, exceptions, bookedByTime }) {
   const day = new Date(date);
   if (Number.isNaN(day.getTime())) return [];
   const dow = day.getUTCDay();
   const dKey = dateKey(day);
+  const localNow = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString();
+  if (dKey < localNow.slice(0, 10)) return [];
 
   if (Array.isArray(dayOffs) && dayOffs.includes(dow)) return [];
 
@@ -580,6 +363,7 @@ function buildSlotListForDate({ date, rules, dateWindows, dayOffs, exceptions, b
 
     for (let t = startMin; t + step <= endMin; t += step) {
       const time = minutesToTime(t);
+      if (dKey === localNow.slice(0, 10) && time <= localNow.slice(11, 16)) continue;
       const isBlocked = exc.some((e) => {
         const es = timeToMinutes(e.startTime);
         const ee = timeToMinutes(e.endTime);
@@ -617,16 +401,7 @@ async function computeDoctorAvailabilityDays({ doctorId, mode, fromKey, toKey })
       .filter(Boolean)
   );
 
-  const appts = await prisma.appointments
-    .findMany({
-      where: {
-        doctor_uuid: doctorId,
-        consultation_mode: 'onsite',
-        appointment_date: { gte: from, lte: to }
-      },
-      select: { appointment_date: true, appointment_time: true, status: true }
-    })
-    .catch(() => []);
+  const appts = await weeklySchedule.listBookings({ doctorId, mode, from: fromKey, to: toKey });
 
   const booked = new Map();
   for (const a of Array.isArray(appts) ? appts : []) {
@@ -634,7 +409,7 @@ async function computeDoctorAvailabilityDays({ doctorId, mode, fromKey, toKey })
     if (st.includes('cancel') || st.includes('reject') || st.includes('no show') || st.includes('no-show')) continue;
     const d = dateKey(a.appointment_date);
     const t = a.appointment_time ? new Date(a.appointment_time) : null;
-    const time = t ? `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}` : '';
+    const time = t ? `${String(t.getUTCHours()).padStart(2, '0')}:${String(t.getUTCMinutes()).padStart(2, '0')}` : '';
     if (!d || !time) continue;
     const key = `${d}T${time}`;
     booked.set(key, (booked.get(key) || 0) + 1);
@@ -678,23 +453,14 @@ async function computeDoctorAvailabilitySlots({ doctorId, mode, dateKey: dKey })
 
   const combinedExceptions = [...(Array.isArray(exceptions) ? exceptions : []), ...(Array.isArray(blockedDates) ? blockedDates : [])];
 
-  const appts = await prisma.appointments
-    .findMany({
-      where: {
-        doctor_uuid: doctorId,
-        consultation_mode: 'onsite',
-        appointment_date: dt
-      },
-      select: { appointment_time: true, status: true }
-    })
-    .catch(() => []);
+  const appts = await weeklySchedule.listBookings({ doctorId, mode, from: dKey, to: dKey });
 
   const bookedByTime = new Map();
   for (const a of Array.isArray(appts) ? appts : []) {
     const st = String(a.status || '').trim().toLowerCase();
     if (st.includes('cancel') || st.includes('reject') || st.includes('no show') || st.includes('no-show')) continue;
     const t = a.appointment_time ? new Date(a.appointment_time) : null;
-    const time = t ? `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}` : '';
+    const time = t ? `${String(t.getUTCHours()).padStart(2, '0')}:${String(t.getUTCMinutes()).padStart(2, '0')}` : '';
     if (!time) continue;
     bookedByTime.set(time, (bookedByTime.get(time) || 0) + 1);
   }
@@ -702,6 +468,14 @@ async function computeDoctorAvailabilitySlots({ doctorId, mode, dateKey: dKey })
   const slots = buildSlotListForDate({ date: dt, rules, dateWindows, dayOffs, exceptions: combinedExceptions, bookedByTime });
   return Array.isArray(slots) ? slots : [];
 }
+
+router.use((req, res, next) => {
+  if (!new RegExp('^/(?:doctors/[^/]+/)?availability/(?:exceptions|date-windows|day-offs)(?:/|$)').test(req.path)) return next();
+  return requireRole(['admin', 'doctor_secretary', 'doctor'])(req, res, () => {
+    if (req.method === 'GET') return res.json(req.path.endsWith('/day-offs') ? { days: [] } : []);
+    return res.status(410).json({ message: 'Blocked dates and date overrides have been removed. Edit weekly clinic hours instead.' });
+  });
+});
 
 router.get('/doctors/specializations', requireRole(['patient', 'doctor', 'doctor_secretary', 'admin', 'nurse']), async (req, res) => {
   try {
@@ -728,7 +502,7 @@ router.get('/doctors/specializations', requireRole(['patient', 'doctor', 'doctor
           ORDER BY label ASC
         `
       )
-      .catch(() => []);
+      ;
     const seen = new Map();
     DOCTOR_SPECIALIZATION_MASTER_LIST.forEach((label) => {
       const clean = String(label || '').trim();
@@ -748,57 +522,9 @@ router.get('/doctors/specializations', requireRole(['patient', 'doctor', 'doctor
   }
 });
 
-router.get('/doctors/:doctorId/availability/day-offs', requireRole(['doctor_secretary', 'admin', 'doctor']), async (req, res) => {
-  try {
-    const doctorId = String(req.params.doctorId || '').trim();
-    if (!isUuid(doctorId)) return res.status(400).json({ message: 'Invalid doctorId' });
-    const mode = String(req.query.mode || 'onsite').trim().toLowerCase() || 'onsite';
-    const days = await loadDayOffs({ doctorId, mode });
-    res.json({ doctorId, mode, days });
-  } catch (err) {
-    res.status(500).json({ message: 'Server error' });
-  }
-});
 
-router.put('/doctors/:doctorId/availability/day-offs', requireRole(['doctor_secretary', 'admin', 'doctor']), async (req, res) => {
-  try {
-    const doctorId = String(req.params.doctorId || '').trim();
-    if (!isUuid(doctorId)) return res.status(400).json({ message: 'Invalid doctorId' });
-    if (String(req.headers['x-user-role'] || '').toLowerCase() === 'doctor_secretary' && String(req.headers['x-linked-doctor-id'] || '') !== doctorId) return res.status(403).json({ message: 'You can only manage your linked doctor.' });
-    const mode = String(req.body?.mode || req.query.mode || 'onsite').trim().toLowerCase() || 'onsite';
-    const days = Array.isArray(req.body?.days) ? req.body.days : [];
-    const normalized = days
-      .map((d) => Math.trunc(Number(d)))
-      .filter((d) => Number.isFinite(d) && d >= 0 && d <= 6);
-    const uniq = Array.from(new Set(normalized)).sort((a, b) => a - b);
 
-    await ensureAvailabilityTablesOnce();
-    await prisma.$transaction(async (tx) => {
-      await tx.$executeRaw(
-        Prisma.sql`
-          DELETE FROM public.doctor_availability_day_offs
-          WHERE doctor_id = ${String(doctorId)}::uuid
-            AND lower(mode) = ${mode}
-        `
-      );
 
-      if (uniq.length) {
-        const values = uniq.map((d) => Prisma.sql`(${String(doctorId)}::uuid, ${mode}, ${d}, true, now(), now())`);
-        await tx.$executeRaw(
-          Prisma.sql`
-            INSERT INTO public.doctor_availability_day_offs
-              (doctor_id, mode, day_of_week, active, created_at, updated_at)
-            VALUES ${Prisma.join(values)}
-          `
-        );
-      }
-    });
-
-    res.json({ ok: true });
-  } catch (err) {
-    res.status(500).json({ message: 'Server error' });
-  }
-});
 
 router.get(
   '/doctors',
@@ -825,7 +551,7 @@ router.get(
           take: limit,
           orderBy: [{ specialization: 'asc' }, { last_name: 'asc' }]
         })
-        .catch(() => []);
+        ;
 
       const filtered = (Array.isArray(doctors) ? doctors : []).filter((d) => {
         if (!q) return true;
@@ -869,12 +595,12 @@ router.get(
       if (diffDays < 0 || diffDays > 62) return res.status(400).json({ message: 'Date range too large' });
 
       // Only advertise capacity that an active secretary can actually assign.
-      const doctorIds = await getIntakeDoctorIds(prisma, specialization).catch(() => []);
+      const doctorIds = await getIntakeDoctorIds(prisma, specialization);
 
       const merged = new Map();
       if (doctorIds.length) {
         for (const doctorId of doctorIds) {
-          const days = await computeDoctorAvailabilityDays({ doctorId, mode, fromKey, toKey }).catch(() => []);
+          const days = await computeDoctorAvailabilityDays({ doctorId, mode, fromKey, toKey });
           for (const day of Array.isArray(days) ? days : []) {
             const dKey = String(day?.date || '').trim();
             if (!dKey) continue;
@@ -927,12 +653,12 @@ router.get(
       if (Number.isNaN(dt.getTime())) return res.status(400).json({ message: 'Invalid date' });
       const dKey = dateKey(dt);
 
-      const doctorIds = await getIntakeDoctorIds(prisma, specialization).catch(() => []);
+      const doctorIds = await getIntakeDoctorIds(prisma, specialization);
       const doctors = doctorIds.length
         ? await prisma.doctors.findMany({
             where: { id: { in: doctorIds } },
             select: { id: true, first_name: true, last_name: true }
-          }).catch(() => [])
+          })
         : [];
       const doctorNames = new Map((Array.isArray(doctors) ? doctors : []).map((doctor) => [
         String(doctor.id),
@@ -950,7 +676,7 @@ router.get(
           reason: { contains: specialization, mode: 'insensitive' }
         },
         select: { appointment_time: true, status: true }
-      }).catch(() => []);
+      });
       const pendingByTime = new Map();
       for (const appointment of Array.isArray(pendingRows) ? pendingRows : []) {
         const status = String(appointment?.status || '').toLowerCase();
@@ -967,7 +693,7 @@ router.get(
         // Parallelize slot computation for all doctors in the specialization to avoid timeouts
         const slotResults = await Promise.all(
           doctorIds.map(doctorId => 
-            computeDoctorAvailabilitySlots({ doctorId, mode, dateKey: dKey }).catch(() => [])
+            computeDoctorAvailabilitySlots({ doctorId, mode, dateKey: dKey })
           )
         );
 
@@ -1043,16 +769,7 @@ router.get(
           .filter(Boolean)
       );
 
-      const appts = await prisma.appointments
-        .findMany({
-          where: {
-            doctor_uuid: doctorId,
-            consultation_mode: 'onsite',
-            appointment_date: { gte: start, lte: end }
-          },
-          select: { appointment_date: true, appointment_time: true, status: true }
-        })
-        .catch(() => []);
+      const appts = await weeklySchedule.listBookings({ doctorId, mode, from: fromKey, to: toKey });
 
       const booked = new Map();
       for (const a of Array.isArray(appts) ? appts : []) {
@@ -1060,7 +777,7 @@ router.get(
         if (st.includes('cancel') || st.includes('reject') || st.includes('no show') || st.includes('no-show')) continue;
         const d = dateKey(a.appointment_date);
         const t = a.appointment_time ? new Date(a.appointment_time) : null;
-        const time = t ? `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}` : '';
+        const time = t ? `${String(t.getUTCHours()).padStart(2, '0')}:${String(t.getUTCMinutes()).padStart(2, '0')}` : '';
         if (!d || !time) continue;
         const key = `${d}T${time}`;
         booked.set(key, (booked.get(key) || 0) + 1);
@@ -1117,24 +834,14 @@ router.get(
       const exceptions = await loadExceptions({ doctorId, mode, from: dKey, to: dKey });
       const combinedExceptions = [...(Array.isArray(exceptions) ? exceptions : []), ...(Array.isArray(blockedDates) ? blockedDates : [])];
 
-      const appts = await prisma.appointments
-        .findMany({
-          where: {
-            doctor_uuid: doctorId,
-            consultation_mode: 'onsite',
-            appointment_date: dt,
-            ...(excludeAppointmentId ? { id: { not: excludeAppointmentId } } : {})
-          },
-          select: { appointment_time: true, status: true }
-        })
-        .catch(() => []);
+      const appts = await weeklySchedule.listBookings({ doctorId, mode, from: dKey, to: dKey, excludeAppointmentId });
 
       const bookedByTime = new Map();
       for (const a of Array.isArray(appts) ? appts : []) {
         const st = String(a.status || '').trim().toLowerCase();
         if (st.includes('cancel') || st.includes('reject') || st.includes('no show') || st.includes('no-show')) continue;
         const t = a.appointment_time ? new Date(a.appointment_time) : null;
-        const time = t ? `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}` : '';
+        const time = t ? `${String(t.getUTCHours()).padStart(2, '0')}:${String(t.getUTCMinutes()).padStart(2, '0')}` : '';
         if (!time) continue;
         bookedByTime.set(time, (bookedByTime.get(time) || 0) + 1);
       }
@@ -1147,89 +854,11 @@ router.get(
   }
 );
 
-router.get('/doctors/:doctorId/availability/date-windows', requireRole(['doctor_secretary', 'admin', 'doctor']), async (req, res) => {
-  try {
-    const doctorId = String(req.params.doctorId || '').trim();
-    if (!isUuid(doctorId)) return res.status(400).json({ message: 'Invalid doctorId' });
-    const mode = String(req.query.mode || 'onsite').trim().toLowerCase() || 'onsite';
-    const from = parseDate(req.query.from) || new Date();
-    const to = parseDate(req.query.to) || new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
-    const fromKey = dateKey(from);
-    const toKey = dateKey(to);
-    const rows = await loadDateWindows({ doctorId, mode, from: fromKey, to: toKey });
-    res.json(rows);
-  } catch (err) {
-    res.status(500).json({ message: 'Server error' });
-  }
-});
 
-router.post('/doctors/:doctorId/availability/date-windows', requireRole(['doctor_secretary', 'admin', 'doctor']), async (req, res) => {
-  try {
-    const doctorId = String(req.params.doctorId || '').trim();
-    if (!isUuid(doctorId)) return res.status(400).json({ message: 'Invalid doctorId' });
-    if (String(req.headers['x-user-role'] || '').toLowerCase() === 'doctor_secretary' && String(req.headers['x-linked-doctor-id'] || '') !== doctorId) return res.status(403).json({ message: 'You can only manage your linked doctor.' });
-    const mode = String(req.body?.mode || 'onsite').trim().toLowerCase() || 'onsite';
-    const dateRaw = String(req.body?.date || '').trim();
-    const dt = new Date(dateRaw);
-    if (!dateRaw || Number.isNaN(dt.getTime())) return res.status(400).json({ message: 'Invalid date' });
-    const dKey = dateKey(dt);
-    const startTime = toTimeStr(req.body?.startTime);
-    const endTime = toTimeStr(req.body?.endTime);
-    const slotMinutes = Math.max(5, Math.min(240, Math.trunc(Number(req.body?.slotMinutes || 30) || 30)));
-    const maxPerSlot = Math.max(1, Math.min(20, Math.trunc(Number(req.body?.maxPerSlot || 1) || 1)));
-    const active = req.body?.active === undefined ? true : Boolean(req.body.active);
-    if (!startTime || !endTime) return res.status(400).json({ message: 'startTime and endTime are required' });
-    const s = timeToMinutes(startTime);
-    const e = timeToMinutes(endTime);
-    if (s === null || e === null || e <= s) return res.status(400).json({ message: 'Invalid time range' });
 
-    await ensureAvailabilityTablesOnce();
-    const rows = await prisma
-      .$queryRaw(
-        Prisma.sql`
-          INSERT INTO public.doctor_availability_date_windows
-            (doctor_id, mode, date, start_time, end_time, slot_minutes, max_per_slot, active, created_at, updated_at)
-          VALUES
-            (${String(doctorId)}::uuid, ${mode}, ${dKey}::date, ${startTime}::time, ${endTime}::time, ${slotMinutes}, ${maxPerSlot}, ${active}, now(), now())
-          RETURNING
-            id::text AS id,
-            doctor_id AS "doctorId",
-            mode,
-            date AS date,
-            to_char(start_time, 'HH24:MI') AS "startTime",
-            to_char(end_time, 'HH24:MI') AS "endTime",
-            slot_minutes AS "slotMinutes",
-            max_per_slot AS "maxPerSlot",
-            active
-        `
-      )
-      .catch(() => []);
-    res.status(201).json(Array.isArray(rows) ? rows[0] : null);
-  } catch (err) {
-    res.status(500).json({ message: 'Server error' });
-  }
-});
 
-router.delete('/doctors/:doctorId/availability/date-windows/:id', requireRole(['doctor_secretary', 'admin', 'doctor']), async (req, res) => {
-  try {
-    const doctorId = String(req.params.doctorId || '').trim();
-    if (!isUuid(doctorId)) return res.status(400).json({ message: 'Invalid doctorId' });
-    if (String(req.headers['x-user-role'] || '').toLowerCase() === 'doctor_secretary' && String(req.headers['x-linked-doctor-id'] || '') !== doctorId) return res.status(403).json({ message: 'You can only manage your linked doctor.' });
-    const idRaw = String(req.params.id || '').trim();
-    if (!/^\d+$/.test(idRaw)) return res.status(400).json({ message: 'Invalid id' });
-    await ensureAvailabilityTablesOnce();
-    await prisma.$executeRaw(
-      Prisma.sql`
-        DELETE FROM public.doctor_availability_date_windows
-        WHERE id = ${BigInt(idRaw)}
-          AND doctor_id = ${String(doctorId)}::uuid
-      `
-    );
-    res.json({ ok: true });
-  } catch (err) {
-    res.status(500).json({ message: 'Server error' });
-  }
-});
+
+
 
 router.get('/doctors/:doctorId/availability/rules', requireRole(['doctor_secretary', 'admin', 'doctor']), async (req, res) => {
   try {
@@ -1255,7 +884,7 @@ router.get('/doctors/:doctorId/availability/rules', requireRole(['doctor_secreta
           AND lower(mode) = ${mode}
         ORDER BY day_of_week ASC, start_time ASC
       `
-    ).catch(() => []);
+    );
 
     res.json(Array.isArray(rows) ? rows : []);
   } catch (err) {
@@ -1267,370 +896,29 @@ router.put('/doctors/:doctorId/availability/rules', requireRole(['doctor_secreta
   try {
     const doctorId = String(req.params.doctorId || '').trim();
     if (!isUuid(doctorId)) return res.status(400).json({ message: 'Invalid doctorId' });
-    if (String(req.headers['x-user-role'] || '').toLowerCase() === 'doctor_secretary' && String(req.headers['x-linked-doctor-id'] || '') !== doctorId) return res.status(403).json({ message: 'You can only manage your linked doctor.' });
-    const mode = String(req.body?.mode || req.query.mode || 'onsite').trim().toLowerCase() || 'onsite';
-    const rules = Array.isArray(req.body?.rules) ? req.body.rules : [];
-    if (mode !== 'onsite' && mode !== 'teleconsult') return res.status(400).json({ message: 'mode must be onsite or teleconsult.' });
+    if (req.auth.role === 'doctor_secretary' && req.headers['x-linked-doctor-id'] !== doctorId)
+      return res.status(403).json({ message: 'You can only manage your linked doctor.' });
+    const doctor = await prisma.doctors.findUnique({ where: { id: doctorId }, select: { email: true } });
+    if (!doctor) return res.status(404).json({ message: 'Doctor not found.' });
+    if (req.auth.role === 'doctor' && String(doctor.email).toLowerCase() !== String(req.auth.email).toLowerCase())
+      return res.status(403).json({ message: 'You can only manage your own schedule.' });
     await ensureAvailabilityTablesOnce();
-
-    for (let i = 0; i < rules.length; i++) {
-      const r = rules[i] || {};
-      const line = i + 1;
-      const dayOfWeek = Math.trunc(Number(r?.dayOfWeek));
-      const startTime = toTimeStr(r?.startTime);
-      const endTime = toTimeStr(r?.endTime);
-      const slotMinutesRaw = Number(r?.slotMinutes);
-      const maxPerSlotRaw = Number(r?.maxPerSlot);
-
-      if (!Number.isFinite(dayOfWeek) || dayOfWeek < 0 || dayOfWeek > 6) {
-        return res.status(400).json({ message: `Rule ${line}: dayOfWeek must be 0 (Sun) to 6 (Sat).` });
-      }
-      if (!/^\d{2}:\d{2}$/.test(startTime)) {
-        return res.status(400).json({ message: `Rule ${line}: startTime must be HH:MM.` });
-      }
-      if (!/^\d{2}:\d{2}$/.test(endTime)) {
-        return res.status(400).json({ message: `Rule ${line}: endTime must be HH:MM.` });
-      }
-      const s = timeToMinutes(startTime);
-      const e = timeToMinutes(endTime);
-      if (s === null || e === null || e <= s) {
-        return res.status(400).json({ message: `Rule ${line}: endTime must be later than startTime.` });
-      }
-      if (!Number.isFinite(slotMinutesRaw) || !Number.isInteger(slotMinutesRaw) || slotMinutesRaw < 5 || slotMinutesRaw > 180) {
-        return res.status(400).json({ message: `Rule ${line}: slotMinutes must be 5-180 minutes.` });
-      }
-      if (!Number.isFinite(maxPerSlotRaw) || !Number.isInteger(maxPerSlotRaw) || maxPerSlotRaw < 1 || maxPerSlotRaw > 20) {
-        return res.status(400).json({ message: `Rule ${line}: maxPerSlot must be 1-20.` });
-      }
-    }
-
-    const normalized = rules
-      .map((r) => {
-        const dayOfWeek = Math.trunc(Number(r?.dayOfWeek));
-        const startTime = toTimeStr(r?.startTime);
-        const endTime = toTimeStr(r?.endTime);
-        const slotMinutes = Math.trunc(Number(r?.slotMinutes));
-        const maxPerSlot = Math.trunc(Number(r?.maxPerSlot));
-        const active = r?.active === undefined ? true : Boolean(r.active);
-        if (!Number.isFinite(dayOfWeek) || dayOfWeek < 0 || dayOfWeek > 6) return null;
-        if (!startTime || !endTime) return null;
-        const s = timeToMinutes(startTime);
-        const e = timeToMinutes(endTime);
-        if (s === null || e === null || e <= s) return null;
-        return { dayOfWeek, startTime, endTime, slotMinutes, maxPerSlot, active };
-      })
-      .filter(Boolean);
-
-    await prisma.$transaction(async (tx) => {
-      await tx.$executeRaw(
-        Prisma.sql`
-          DELETE FROM public.doctor_availability_rules
-          WHERE doctor_id = ${String(doctorId)}::uuid
-            AND lower(mode) = ${mode}
-        `
-      );
-
-      if (normalized.length) {
-        const values = normalized.map((r) =>
-          Prisma.sql`(${String(doctorId)}::uuid, ${mode}, ${r.dayOfWeek}, ${r.startTime}::time, ${r.endTime}::time, ${r.slotMinutes}, ${r.maxPerSlot}, ${r.active}, now(), now())`
-        );
-        await tx.$executeRaw(
-          Prisma.sql`
-            INSERT INTO public.doctor_availability_rules
-              (doctor_id, mode, day_of_week, start_time, end_time, slot_minutes, max_per_slot, active, created_at, updated_at)
-            VALUES ${Prisma.join(values)}
-          `
-        );
-      }
-    });
-
-    res.json({ ok: true });
+    const mode = String(req.body?.mode || 'onsite').toLowerCase();
+    res.json(await weeklySchedule.saveRules({ doctorId, mode, input: req.body?.rules, expectedIds: req.body?.expectedRuleIds, actor: req.auth }));
   } catch (err) {
-    res.status(500).json({ message: 'Server error' });
+    res.status(err.statusCode || 500).json({ message: err.statusCode ? err.message : 'Unable to save the schedule. Please try again.' });
   }
 });
 
-router.get('/doctors/:doctorId/availability/exceptions', requireRole(['doctor_secretary', 'admin', 'doctor']), async (req, res) => {
-  try {
-    const doctorId = String(req.params.doctorId || '').trim();
-    if (!isUuid(doctorId)) return res.status(400).json({ message: 'Invalid doctorId' });
-    const mode = String(req.query.mode || 'onsite').trim().toLowerCase() || 'onsite';
 
-    const from = parseDate(req.query.from);
-    const to = parseDate(req.query.to);
-    const fromKey = dateKey(from || new Date());
-    const toKey = dateKey(to || new Date(Date.now() + 60 * 24 * 60 * 60 * 1000));
 
-    let rows = null;
-    let usedSupabase = false;
-    try {
-      rows = await loadBlockedDatesSupabase({ doctorId, from: fromKey, to: toKey });
-      usedSupabase = true;
-    } catch (_) {
-      rows = null;
-    }
-    if (!rows) {
-      rows = await loadBlockedDates({ doctorId, from: fromKey, to: toKey });
-      if (!usedSupabase && getSupabaseAdmin() && Array.isArray(rows) && rows.length) {
-        try {
-          for (const r of rows) {
-            const d = r?.date || r?.available_date;
-            if (!d) continue;
-            await upsertBlockedDateSupabase({
-              doctorId,
-              date: String(d).slice(0, 10),
-              startTime: r?.startTime || null,
-              endTime: r?.endTime || null,
-              reason: r?.reason || null
-            });
-          }
-        } catch (_) {
-        }
-      }
-    }
-    res.json(
-      (Array.isArray(rows) ? rows : []).map((row) => ({
-        id: String(row.id),
-        doctorId: String(row.doctorId || row.doctor_id || doctorId),
-        mode,
-        date: row.date || row.available_date,
-        startTime: row.startTime || (row.start_time ? String(row.start_time).slice(0, 5) : null) || null,
-        endTime: row.endTime || (row.end_time ? String(row.end_time).slice(0, 5) : null) || null,
-        kind: 'block',
-        note: row.reason || row.note || null
-      }))
-    );
-  } catch (err) {
-    res.status(500).json({ message: 'Server error' });
-  }
-});
 
-router.post('/doctors/:doctorId/availability/exceptions', requireRole(['doctor_secretary', 'admin', 'doctor']), async (req, res) => {
-  try {
-    const doctorId = String(req.params.doctorId || '').trim();
-    if (!isUuid(doctorId)) return res.status(400).json({ message: 'Invalid doctorId' });
-    if (String(req.headers['x-user-role'] || '').toLowerCase() === 'doctor_secretary' && String(req.headers['x-linked-doctor-id'] || '') !== doctorId) return res.status(403).json({ message: 'You can only manage your linked doctor.' });
-    const mode = String(req.body?.mode || 'onsite').trim().toLowerCase() || 'onsite';
-    if (mode !== 'onsite' && mode !== 'teleconsult') return res.status(400).json({ message: 'mode must be onsite or teleconsult.' });
-    const dateRaw = String(req.body?.date || '').trim();
-    if (!dateRaw) return res.status(400).json({ message: 'date is required' });
-    const dt = new Date(dateRaw);
-    if (Number.isNaN(dt.getTime())) return res.status(400).json({ message: 'Invalid date' });
-    const dKey = dateKey(dt);
 
-    const startTimeRaw = String(req.body?.startTime || '').trim();
-    const endTimeRaw = String(req.body?.endTime || '').trim();
-    const startTime = startTimeRaw ? toTimeStr(startTimeRaw) : null;
-    const endTime = endTimeRaw ? toTimeStr(endTimeRaw) : null;
-    const note = req.body?.note != null ? String(req.body.note).trim() : null;
 
-    if ((startTime && !endTime) || (!startTime && endTime)) {
-      return res.status(400).json({ message: 'startTime and endTime must both be empty (full day) or both set.' });
-    }
-    if (startTime && !/^\d{2}:\d{2}$/.test(startTime)) {
-      return res.status(400).json({ message: 'startTime must be HH:MM.' });
-    }
-    if (endTime && !/^\d{2}:\d{2}$/.test(endTime)) {
-      return res.status(400).json({ message: 'endTime must be HH:MM.' });
-    }
-    if (startTime && endTime) {
-      const s = timeToMinutes(startTime);
-      const e = timeToMinutes(endTime);
-      if (s === null || e === null || e <= s) {
-        return res.status(400).json({ message: 'endTime must be later than startTime.' });
-      }
-    }
-    if (note && note.length > 2000) {
-      return res.status(400).json({ message: 'note cannot exceed 2000 characters.' });
-    }
 
-    let supaRow = null;
-    try {
-      supaRow = await upsertBlockedDateSupabase({ doctorId, date: dKey, startTime, endTime, reason: note });
-    } catch (e) {
-      return sendError(res, e, 'Unable to synchronize doctor availability.');
-    }
 
-    try {
-      await ensureAvailabilityTablesOnce();
-      await prisma.$queryRaw(
-        Prisma.sql`
-          INSERT INTO public.doctor_availability
-            (doctor_id, available_date, start_time, end_time, is_available, reason, created_at, updated_at)
-          VALUES
-            (${String(doctorId)}::uuid, ${dKey}::date, ${startTime}::time, ${endTime}::time, false, ${note}, now(), now())
-          ON CONFLICT (doctor_id, available_date)
-          DO UPDATE SET
-            start_time = EXCLUDED.start_time,
-            end_time = EXCLUDED.end_time,
-            is_available = false,
-            reason = EXCLUDED.reason,
-            updated_at = now()
-        `
-      ).catch(() => {});
-    } catch (_) {
-    }
 
-    const payload = supaRow
-      ? {
-          id: String(supaRow.id),
-          doctorId: String(supaRow.doctor_id || doctorId),
-          mode,
-          date: supaRow.available_date || dKey,
-          startTime: supaRow.start_time ? String(supaRow.start_time).slice(0, 5) : startTime,
-          endTime: supaRow.end_time ? String(supaRow.end_time).slice(0, 5) : endTime,
-          kind: 'block',
-          note: supaRow.reason || note || null
-        }
-      : {
-          id: '',
-          doctorId,
-          mode,
-          date: dKey,
-          startTime: startTime || null,
-          endTime: endTime || null,
-          kind: 'block',
-          note: note || null
-        };
 
-    res.status(201).json(payload);
-  } catch (err) {
-    res.status(500).json({ message: 'Server error' });
-  }
-});
-
-router.post('/availability/exceptions/bulk', requireRole(['admin']), async (req, res) => {
-  try {
-    const mode = String(req.body?.mode || 'onsite').trim().toLowerCase() || 'onsite';
-    const specialization = String(req.body?.specialization || req.body?.department || '').trim();
-    if (!specialization) return res.status(400).json({ message: 'specialization is required' });
-
-    const dateRaw = String(req.body?.date || '').trim();
-    if (!dateRaw) return res.status(400).json({ message: 'date is required' });
-    const dt = new Date(dateRaw);
-    if (Number.isNaN(dt.getTime())) return res.status(400).json({ message: 'Invalid date' });
-    const dKey = dateKey(dt);
-
-    const startTime = toTimeStr(req.body?.startTime) || null;
-    const endTime = toTimeStr(req.body?.endTime) || null;
-    const note = req.body?.note != null ? String(req.body.note).trim() : null;
-
-    const doctors = await prisma.doctors
-      .findMany({
-        where: { specialization: { equals: specialization, mode: 'insensitive' } },
-        select: { id: true }
-      })
-      .catch(() => []);
-    const doctorIds = (Array.isArray(doctors) ? doctors : []).map((d) => String(d?.id || '').trim()).filter(Boolean);
-    if (!doctorIds.length) return res.status(404).json({ message: `No doctors found for specialization: ${specialization}` });
-
-    try {
-      await upsertBlockedDatesSupabaseBulk({ doctorIds, date: dKey, startTime, endTime, reason: note });
-    } catch (e) {
-      return sendError(res, e, 'Unable to synchronize doctor availability.');
-    }
-
-    try {
-      await ensureAvailabilityTablesOnce();
-      const values = doctorIds.map((id) => Prisma.sql`(${String(id)}::uuid, ${dKey}::date, ${startTime}::time, ${endTime}::time, false, ${note}, now(), now())`);
-      await prisma.$executeRaw(
-        Prisma.sql`
-          INSERT INTO public.doctor_availability
-            (doctor_id, available_date, start_time, end_time, is_available, reason, created_at, updated_at)
-          VALUES
-            ${Prisma.join(values, Prisma.sql`, `)}
-          ON CONFLICT (doctor_id, available_date)
-          DO UPDATE SET
-            start_time = EXCLUDED.start_time,
-            end_time = EXCLUDED.end_time,
-            is_available = false,
-            reason = EXCLUDED.reason,
-            updated_at = now()
-        `
-      ).catch(() => {});
-    } catch (_) {
-    }
-
-    res.status(201).json({ ok: true, mode, specialization, date: dKey, affectedDoctors: doctorIds.length });
-  } catch (err) {
-    res.status(500).json({ message: 'Server error' });
-  }
-});
-
-router.delete('/availability/exceptions/bulk', requireRole(['admin']), async (req, res) => {
-  try {
-    const mode = String(req.body?.mode || req.query?.mode || 'onsite').trim().toLowerCase() || 'onsite';
-    const specialization = String(req.body?.specialization || req.body?.department || req.query?.specialization || req.query?.department || '').trim();
-    if (!specialization) return res.status(400).json({ message: 'specialization is required' });
-
-    const dateRaw = String(req.body?.date || req.query?.date || '').trim();
-    if (!dateRaw) return res.status(400).json({ message: 'date is required' });
-    const dt = new Date(dateRaw);
-    if (Number.isNaN(dt.getTime())) return res.status(400).json({ message: 'Invalid date' });
-    const dKey = dateKey(dt);
-
-    const doctors = await prisma.doctors
-      .findMany({
-        where: { specialization: { equals: specialization, mode: 'insensitive' } },
-        select: { id: true }
-      })
-      .catch(() => []);
-    const doctorIds = (Array.isArray(doctors) ? doctors : []).map((d) => String(d?.id || '').trim()).filter(Boolean);
-    if (!doctorIds.length) return res.status(404).json({ message: `No doctors found for specialization: ${specialization}` });
-
-    try {
-      await deleteBlockedDatesSupabaseBulk({ doctorIds, date: dKey });
-    } catch (e) {
-      return sendError(res, e, 'Unable to remove doctor availability.');
-    }
-
-    try {
-      await ensureAvailabilityTablesOnce();
-      await prisma.$executeRaw(
-        Prisma.sql`
-          DELETE FROM public.doctor_availability
-          WHERE available_date = ${dKey}::date
-            AND doctor_id IN (${Prisma.join(doctorIds.map((id) => Prisma.sql`${String(id)}::uuid`), Prisma.sql`, `)})
-        `
-      ).catch(() => {});
-    } catch (_) {
-    }
-
-    res.json({ ok: true, mode, specialization, date: dKey, affectedDoctors: doctorIds.length });
-  } catch (err) {
-    res.status(500).json({ message: 'Server error' });
-  }
-});
-
-router.delete('/doctors/:doctorId/availability/exceptions/:id', requireRole(['doctor_secretary', 'admin', 'doctor']), async (req, res) => {
-  try {
-    const doctorId = String(req.params.doctorId || '').trim();
-    if (!isUuid(doctorId)) return res.status(400).json({ message: 'Invalid doctorId' });
-    if (String(req.headers['x-user-role'] || '').toLowerCase() === 'doctor_secretary' && String(req.headers['x-linked-doctor-id'] || '') !== doctorId) return res.status(403).json({ message: 'You can only manage your linked doctor.' });
-    const idRaw = String(req.params.id || '').trim();
-    if (!/^\d+$/.test(idRaw)) return res.status(400).json({ message: 'Invalid id' });
-    try {
-      await deleteBlockedDateSupabase({ doctorId, id: idRaw });
-    } catch (e) {
-      return sendError(res, e, 'Unable to remove doctor availability.');
-    }
-
-    try {
-      await ensureAvailabilityTablesOnce();
-      await prisma.$executeRaw(
-        Prisma.sql`
-          DELETE FROM public.doctor_availability
-          WHERE id = ${BigInt(idRaw)}
-            AND doctor_id = ${String(doctorId)}::uuid
-        `
-      );
-    } catch (_) {
-    }
-    res.json({ ok: true });
-  } catch (err) {
-    res.status(500).json({ message: 'Server error' });
-  }
-});
 
 router.post('/appointments/onsite', requireRole(['patient']), async (req, res) => {
   try {
@@ -1672,23 +960,14 @@ router.post('/appointments/onsite', requireRole(['patient']), async (req, res) =
     const combinedExceptions = [...(Array.isArray(exceptions) ? exceptions : []), ...(Array.isArray(blocked) ? blocked : [])];
 
     if (timeStr) {
-      const appts = await prisma.appointments
-        .findMany({
-          where: {
-            doctor_uuid: doctorId,
-            consultation_mode: 'onsite',
-            appointment_date: dateObj
-          },
-          select: { appointment_time: true, status: true }
-        })
-        .catch(() => []);
+      const appts = await weeklySchedule.listBookings({ doctorId, mode: 'onsite', from: dateKey(dateObj), to: dateKey(dateObj) });
 
       const bookedByTime = new Map();
       for (const a of Array.isArray(appts) ? appts : []) {
         const st = String(a.status || '').trim().toLowerCase();
         if (st.includes('cancel') || st.includes('reject') || st.includes('no show') || st.includes('no-show')) continue;
         const t = a.appointment_time ? new Date(a.appointment_time) : null;
-        const time = t ? `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}` : '';
+        const time = t ? `${String(t.getUTCHours()).padStart(2, '0')}:${String(t.getUTCMinutes()).padStart(2, '0')}` : '';
         if (!time) continue;
         bookedByTime.set(time, (bookedByTime.get(time) || 0) + 1);
       }
@@ -1708,7 +987,7 @@ router.post('/appointments/onsite', requireRole(['patient']), async (req, res) =
     if (timeStr) {
       const [hh, mm] = timeStr.split(':').map((v) => parseInt(v, 10));
       const d = new Date();
-      d.setHours(hh, mm, 0, 0);
+      d.setUTCHours(hh, mm, 0, 0);
       dummy = d;
     }
 

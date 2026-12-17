@@ -427,6 +427,7 @@ function AdminDashboard() {
   const [doctorAvailDoctorName, setDoctorAvailDoctorName] = useState('');
   const [doctorAvailMode, setDoctorAvailMode] = useState('onsite');
   const [doctorAvailRules, setDoctorAvailRules] = useState([]);
+  const doctorAvailOriginalIds = useRef({});
   const [doctorAvailExceptions, setDoctorAvailExceptions] = useState([]);
   const [doctorAvailDayOffs, setDoctorAvailDayOffs] = useState([]);
   const [doctorAvailLoadedForDoctorId, setDoctorAvailLoadedForDoctorId] = useState('');
@@ -535,6 +536,7 @@ function AdminDashboard() {
   const refreshDoctorAvailability = async ({ silent, suppressError, timeoutMs, doctorId } = {}) => {
     const targetDoctorId = String(doctorId || doctorAvailDoctorId || '').trim();
     const seq = ++doctorAvailReqSeqRef.current;
+    setDoctorAvailLoadedForDoctorId('');
     if (!targetDoctorId) {
       if (!silent) setDoctorAvailError('Select a doctor first.');
       return;
@@ -550,8 +552,8 @@ function AdminDashboard() {
       const requestOptions = { apiBase: API_BASE, timeoutMs: effectiveTimeoutMs, headers: { ...getAuthHeaders(), 'x-user-role': 'admin' } };
       const [rules, exceptions, dayOffData] = await Promise.all([
         fetchJson(`/api/doctors/${encodeURIComponent(targetDoctorId)}/availability/rules?mode=${encodeURIComponent(mode)}`, requestOptions),
-        fetchJson(`/api/doctors/${encodeURIComponent(targetDoctorId)}/availability/exceptions?mode=${encodeURIComponent(mode)}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`, requestOptions),
-        fetchJson(`/api/doctors/${encodeURIComponent(targetDoctorId)}/availability/day-offs?mode=${encodeURIComponent(mode)}`, requestOptions)
+        Promise.resolve([]),
+        Promise.resolve({ days: [] })
       ]);
       if (seq !== doctorAvailReqSeqRef.current) return;
 
@@ -562,22 +564,17 @@ function AdminDashboard() {
         loadedAt: Date.now()
       };
 
-      doctorAvailCacheRef.current[String(targetDoctorId)] = next;
+      doctorAvailCacheRef.current[`${targetDoctorId}:${mode}`] = next;
 
       setDoctorAvailRules(next.rules);
+      doctorAvailOriginalIds.current[`${targetDoctorId}:${mode}`] = next.rules.map(r => String(r.id));
       setDoctorAvailExceptions(next.exceptions);
       setDoctorAvailDayOffs(next.dayOffs);
-      setDoctorAvailLoadedForDoctorId(String(targetDoctorId));
+      setDoctorAvailLoadedForDoctorId(`${targetDoctorId}:${mode}`);
     } catch (e) {
       if (seq !== doctorAvailReqSeqRef.current) return;
 
-      const cached = doctorAvailCacheRef.current[String(targetDoctorId)];
-      if (cached && typeof cached === 'object') {
-        setDoctorAvailRules(Array.isArray(cached.rules) ? cached.rules : []);
-        setDoctorAvailExceptions(Array.isArray(cached.exceptions) ? cached.exceptions : []);
-        setDoctorAvailDayOffs(Array.isArray(cached.dayOffs) ? cached.dayOffs : []);
-        setDoctorAvailLoadedForDoctorId(String(targetDoctorId));
-      }
+      setDoctorAvailLoadedForDoctorId('');
       if (!suppressError) setDoctorAvailError(String(e?.message || 'Failed to load doctor availability.'));
       throw e;
     } finally {
@@ -588,15 +585,16 @@ function AdminDashboard() {
   useEffect(() => {
     if (view !== 'doctor-availability') return;
     if (!doctorAvailDoctorId) return;
-    if (doctorAvailAutoLoadedRef.current) return;
-    doctorAvailAutoLoadedRef.current = true;
+    const loadKey = `${doctorAvailDoctorId}:${doctorAvailMode}`;
+    if (doctorAvailAutoLoadedRef.current === loadKey) return;
+    doctorAvailAutoLoadedRef.current = loadKey;
 
-    const cached = doctorAvailCacheRef.current[String(doctorAvailDoctorId)];
+    const cached = doctorAvailCacheRef.current[loadKey];
     if (cached && typeof cached === 'object') {
       setDoctorAvailRules(Array.isArray(cached.rules) ? cached.rules : []);
       setDoctorAvailExceptions(Array.isArray(cached.exceptions) ? cached.exceptions : []);
       setDoctorAvailDayOffs(Array.isArray(cached.dayOffs) ? cached.dayOffs : []);
-      setDoctorAvailLoadedForDoctorId(String(doctorAvailDoctorId));
+      setDoctorAvailLoadedForDoctorId(loadKey);
     }
 
     refreshDoctorAvailability({ silent: true, suppressError: true, timeoutMs: 60000, doctorId: doctorAvailDoctorId }).catch(() => {});
@@ -693,7 +691,7 @@ function AdminDashboard() {
         method: 'PUT',
         timeoutMs: 60000,
         headers: { 'Content-Type': 'application/json', ...getAuthHeaders(), 'x-user-role': 'admin' },
-        body: JSON.stringify({ mode, rules })
+        body: JSON.stringify({ mode, rules, expectedRuleIds: doctorAvailOriginalIds.current[`${doctorId}:${mode}`] })
       });
       if (!skipRefresh) await refreshDoctorAvailability({ silent: true, timeoutMs: 60000 });
     } catch (e) {
@@ -748,39 +746,6 @@ function AdminDashboard() {
     setDoctorAvailRules((prev) => (Array.isArray(prev) ? prev : []).filter((r) => String(r.id) !== String(id)));
   };
 
-  const saveDoctorAvailabilityDayOffs = async ({ skipRefresh } = {}) => {
-    const doctorId = String(doctorAvailDoctorId || '').trim();
-    if (!doctorId) {
-      setDoctorAvailError('Select a doctor first.');
-      throw new Error('Select a doctor first.');
-    }
-    const mode = String(doctorAvailMode || 'onsite').trim().toLowerCase() || 'onsite';
-    const days = Array.isArray(doctorAvailDayOffs) ? doctorAvailDayOffs : [];
-    const normalized = days
-      .map((d) => Math.trunc(Number(d)))
-      .filter((d) => Number.isFinite(d) && d >= 0 && d <= 6);
-    const uniq = Array.from(new Set(normalized)).sort((a, b) => a - b);
-
-    setDoctorAvailSaving(true);
-    setDoctorAvailError('');
-    setDoctorAvailSuccess('');
-    try {
-      await fetchJson(`/api/doctors/${encodeURIComponent(doctorId)}/availability/day-offs`, {
-        apiBase: API_BASE,
-        method: 'PUT',
-        timeoutMs: 60000,
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders(), 'x-user-role': 'admin' },
-        body: JSON.stringify({ mode, days: uniq })
-      });
-      if (!skipRefresh) await refreshDoctorAvailability({ silent: true, timeoutMs: 60000 });
-    } catch (e) {
-      setDoctorAvailError(String(e?.message || 'Failed to save day-offs.'));
-      throw e;
-    } finally {
-      setDoctorAvailSaving(false);
-    }
-  };
-
   const saveDoctorAvailabilitySchedule = async () => {
     const doctorId = String(doctorAvailDoctorId || '').trim();
     if (!doctorId) {
@@ -794,10 +759,7 @@ function AdminDashboard() {
       doctorAvailSuccessRef.current = null;
     }
     try {
-      await Promise.all([
-        saveDoctorAvailabilityRules({ skipRefresh: true }),
-        saveDoctorAvailabilityDayOffs({ skipRefresh: true })
-      ]);
+      await saveDoctorAvailabilityRules({ skipRefresh: true });
       setDoctorAvailError('');
       try {
         await refreshDoctorAvailability({ silent: true, suppressError: true, timeoutMs: 60000 });
@@ -809,119 +771,6 @@ function AdminDashboard() {
         doctorAvailSuccessRef.current = null;
       }, 5000);
     } catch (_) {
-    }
-  };
-
-  const addDoctorAvailabilityException = async () => {
-    const mode = String(doctorAvailMode || 'onsite').trim().toLowerCase() || 'onsite';
-    const date = String(doctorAvailAddException.date || '').trim();
-    if (!date) {
-      setDoctorAvailError('Pick a date for the exception.');
-      return;
-    }
-    const startTime = normalizeTimeInput(doctorAvailAddException.startTime);
-    const endTime = normalizeTimeInput(doctorAvailAddException.endTime);
-    if ((startTime && !endTime) || (!startTime && endTime)) {
-      setDoctorAvailError('Provide both start and end time for partial blocks, or leave both blank for full-day block.');
-      return;
-    }
-    setDoctorAvailSaving(true);
-    setDoctorAvailError('');
-    try {
-      const note = String(doctorAvailAddException.note || '').trim() || null;
-      const specialization = String(doctorAvailSpecialization || '').trim();
-
-      if (doctorAvailApplyToSpecialization) {
-        if (!specialization) {
-          setDoctorAvailError('Select a specialization first if you want to block all doctors in that department.');
-          return;
-        }
-        await fetchJson(`/api/availability/exceptions/bulk`, {
-          apiBase: API_BASE,
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...getAuthHeaders(), 'x-user-role': 'admin' },
-          body: JSON.stringify({
-            mode,
-            specialization,
-            date,
-            startTime: startTime || null,
-            endTime: endTime || null,
-            note
-          })
-        });
-      } else {
-        const doctorId = String(doctorAvailDoctorId || '').trim();
-        if (!doctorId) {
-          setDoctorAvailError('Select a doctor first.');
-          return;
-        }
-        await fetchJson(`/api/doctors/${encodeURIComponent(doctorId)}/availability/exceptions`, {
-          apiBase: API_BASE,
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...getAuthHeaders(), 'x-user-role': 'admin' },
-          body: JSON.stringify({
-            mode,
-            date,
-            startTime: startTime || null,
-            endTime: endTime || null,
-            note
-          })
-        });
-      }
-
-      setDoctorAvailAddException({ date, startTime: '', endTime: '', note: '' });
-      if (doctorAvailDoctorId) await refreshDoctorAvailability({ silent: true });
-    } catch (e) {
-      setDoctorAvailError(String(e?.message || 'Failed to add exception.'));
-    } finally {
-      setDoctorAvailSaving(false);
-    }
-  };
-
-  const deleteDoctorAvailabilityExceptionsBulk = async ({ date }) => {
-    const mode = String(doctorAvailMode || 'onsite').trim().toLowerCase() || 'onsite';
-    const specialization = String(doctorAvailSpecialization || '').trim();
-    if (!specialization) {
-      setDoctorAvailError('Select a specialization first.');
-      return;
-    }
-    if (!date) {
-      setDoctorAvailError('Pick a date first.');
-      return;
-    }
-    setDoctorAvailSaving(true);
-    setDoctorAvailError('');
-    try {
-      await fetchJson(`/api/availability/exceptions/bulk`, {
-        apiBase: API_BASE,
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders(), 'x-user-role': 'admin' },
-        body: JSON.stringify({ mode, specialization, date })
-      });
-      if (doctorAvailDoctorId) await refreshDoctorAvailability({ silent: true });
-    } catch (e) {
-      setDoctorAvailError(String(e?.message || 'Failed to delete exceptions.'));
-    } finally {
-      setDoctorAvailSaving(false);
-    }
-  };
-
-  const deleteDoctorAvailabilityException = async (id) => {
-    const doctorId = String(doctorAvailDoctorId || '').trim();
-    if (!doctorId) return;
-    setDoctorAvailSaving(true);
-    setDoctorAvailError('');
-    try {
-      await fetchJson(`/api/doctors/${encodeURIComponent(doctorId)}/availability/exceptions/${encodeURIComponent(String(id))}`, {
-        apiBase: API_BASE,
-        method: 'DELETE',
-        headers: { ...getAuthHeaders(), 'x-user-role': 'admin' }
-      });
-      await refreshDoctorAvailability({ silent: true });
-    } catch (e) {
-      setDoctorAvailError(String(e?.message || 'Failed to delete exception.'));
-    } finally {
-      setDoctorAvailSaving(false);
     }
   };
 
@@ -5637,7 +5486,7 @@ function AdminDashboard() {
       const mergedDoctors = selectedDoctorMissing
         ? [{ id: doctorAvailDoctorId, name: doctorAvailDoctorName || 'Selected Doctor', specialization: '', status: '' }, ...safeDoctors]
         : safeDoctors;
-      const scheduleReady = Boolean(doctorAvailDoctorId) && String(doctorAvailLoadedForDoctorId || '') === String(doctorAvailDoctorId);
+      const scheduleReady = Boolean(doctorAvailDoctorId) && String(doctorAvailLoadedForDoctorId || '') === `${doctorAvailDoctorId}:${doctorAvailMode}`;
 
       return (
         <div className="form-section-container" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -5646,17 +5495,19 @@ function AdminDashboard() {
               <div>
                 <div style={{ fontWeight: 1000, fontSize: 18, color: '#0f172a' }}>Manage Doctor Availability</div>
                 <div style={{ marginTop: 4, color: '#64748b', fontSize: 13 }}>
-                  Block specific dates (leave/holiday) or partial clinic hours. Patients won’t be able to book on blocked slots.
+                  Set recurring clinic hours for each doctor. Patients can book only within saved weekly schedules.
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
                 <select
                   className="white-input"
                   value={doctorAvailMode}
-                  onChange={(e) => setDoctorAvailMode(e.target.value)}
+                  onChange={(e) => { setDoctorAvailLoadedForDoctorId(''); setDoctorAvailMode(e.target.value); }}
+                  disabled={doctorAvailSaving}
                   style={{ width: 180 }}
                 >
                   <option value="onsite">Onsite</option>
+                  <option value="teleconsult">Teleconsult</option>
                 </select>
                 <button
                   type="button"
@@ -5741,12 +5592,12 @@ function AdminDashboard() {
                   const pickedName = String(picked?.name || '').trim();
                   if (pickedName) setDoctorAvailDoctorName(pickedName);
 
-                  const cached = id ? doctorAvailCacheRef.current[String(id)] : null;
+                  const cached = id ? doctorAvailCacheRef.current[`${id}:${doctorAvailMode}`] : null;
                   if (cached && typeof cached === 'object') {
                     setDoctorAvailRules(Array.isArray(cached.rules) ? cached.rules : []);
                     setDoctorAvailExceptions(Array.isArray(cached.exceptions) ? cached.exceptions : []);
                     setDoctorAvailDayOffs(Array.isArray(cached.dayOffs) ? cached.dayOffs : []);
-                    setDoctorAvailLoadedForDoctorId(String(id));
+                    setDoctorAvailLoadedForDoctorId(`${id}:${doctorAvailMode}`);
                   } else {
                     setDoctorAvailLoadedForDoctorId('');
                   }
@@ -5776,7 +5627,7 @@ function AdminDashboard() {
               <div>
                 <div style={{ fontWeight: 1000, fontSize: 16, color: '#0f172a' }}>Weekly Clinic Hours</div>
                 <div style={{ marginTop: 4, color: '#64748b', fontSize: 13 }}>
-                  Recurring onsite hours, slot duration, and patient capacity. Blocked dates below override this schedule.
+                  Recurring clinic hours, slot duration, and patient capacity. Days without hours are unavailable. Existing appointments are protected when you save.
                 </div>
               </div>
               <button type="button" className="btn-orange-sm" onClick={saveDoctorAvailabilitySchedule} disabled={doctorAvailSaving || doctorAvailLoading || !scheduleReady}>
@@ -5833,222 +5684,7 @@ function AdminDashboard() {
             )}
           </div>
 
-          <div className="form-section-group" style={{ padding: 18, background: '#fff', borderRadius: 12, border: '1px solid #e2e8f0' }}>
-            {(() => {
-              const sortedExceptions = [...safeExceptions].sort((a, b) => String(a?.date || '').localeCompare(String(b?.date || '')));
-              const blockedByDate = new Map(sortedExceptions.map((ex) => [String(ex?.date || '').slice(0, 10), ex]));
 
-              const calendarMonthRaw = String(doctorAvailCalendarMonth || toDateInput(new Date()).slice(0, 7));
-              const monthMatch = calendarMonthRaw.match(/^(\d{4})-(\d{2})$/);
-              const calYear = monthMatch ? Number(monthMatch[1]) : new Date().getFullYear();
-              const calMonth = monthMatch ? Math.max(1, Math.min(12, Number(monthMatch[2]))) : new Date().getMonth() + 1;
-              const monthStart = new Date(calYear, calMonth - 1, 1);
-              const monthEnd = new Date(calYear, calMonth, 0);
-              const monthLabel = monthStart.toLocaleDateString('en-PH', { month: 'long', year: 'numeric' });
-              const monthDateKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-
-              const calendarCells = [];
-              const leading = monthStart.getDay();
-              for (let i = 0; i < leading; i += 1) calendarCells.push(null);
-              for (let d = 1; d <= monthEnd.getDate(); d += 1) calendarCells.push(new Date(calYear, calMonth - 1, d));
-              while (calendarCells.length % 7 !== 0) calendarCells.push(null);
-
-              const selectedDateKey = String(doctorAvailAddException.date || '').slice(0, 10);
-              const selectedBlocked = blockedByDate.get(selectedDateKey) || null;
-
-              const prevMonth = () => {
-                const dt = new Date(calYear, calMonth - 2, 1);
-                setDoctorAvailCalendarMonth(`${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`);
-              };
-              const nextMonth = () => {
-                const dt = new Date(calYear, calMonth, 1);
-                setDoctorAvailCalendarMonth(`${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`);
-              };
-
-              return (
-                <>
-                  <div style={{ fontWeight: 1000, fontSize: 16, color: '#0f172a' }}>Blocked Dates</div>
-                  <div style={{ marginTop: 4, color: '#64748b', fontSize: 13 }}>
-                    Select a day on the calendar, then block the whole day or a specific time range.
-                  </div>
-
-                  <div style={{ marginTop: 12, border: '1px solid #e2e8f0', borderRadius: 12, padding: 12, background: '#f8fafc' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
-                      <button type="button" className="btn-gray shadow-btn" onClick={prevMonth} disabled={doctorAvailSaving}>
-                        <ChevronLeft size={16} /> Prev
-                      </button>
-                      <div style={{ fontWeight: 900, color: '#0f172a' }}>{monthLabel}</div>
-                      <button type="button" className="btn-gray shadow-btn" onClick={nextMonth} disabled={doctorAvailSaving}>
-                        Next <ChevronRight size={16} />
-                      </button>
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 6 }}>
-                      {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((day) => (
-                        <div key={day} style={{ fontSize: 11, fontWeight: 900, color: '#64748b', textAlign: 'center', padding: '6px 0' }}>
-                          {day}
-                        </div>
-                      ))}
-                      {calendarCells.map((dt, idx) => {
-                        if (!dt) return <div key={`blank-${idx}`} />;
-                        const key = monthDateKey(dt);
-                        const isBlocked = blockedByDate.has(key);
-                        const isSelected = key === selectedDateKey;
-                        return (
-                          <button
-                            key={key}
-                            type="button"
-                            onClick={() => setDoctorAvailAddException((v) => ({ ...v, date: key }))}
-                            disabled={doctorAvailSaving || (!doctorAvailApplyToSpecialization && !scheduleReady)}
-                            style={{
-                              borderRadius: 10,
-                              border: isSelected ? '2px solid #f97316' : '1px solid #cbd5e1',
-                              background: isBlocked ? '#fee2e2' : '#fff',
-                              color: '#0f172a',
-                              fontWeight: 900,
-                              minHeight: 40,
-                              cursor: doctorAvailSaving || (!doctorAvailApplyToSpecialization && !scheduleReady) ? 'not-allowed' : 'pointer',
-                              position: 'relative'
-                            }}
-                            title={isBlocked ? 'Blocked' : 'Available'}
-                          >
-                            {dt.getDate()}
-                            {isBlocked ? <span style={{ position: 'absolute', top: 4, right: 6, fontSize: 10, color: '#b91c1c' }}>●</span> : null}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'grid', gridTemplateColumns: '1.1fr 1fr 1fr 2fr auto auto', gap: 10, marginTop: 12, alignItems: 'end' }}>
-                    <div className="input-group" style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 10, gridColumn: '1 / -1' }}>
-                      <input
-                        type="checkbox"
-                        checked={doctorAvailApplyToSpecialization}
-                        onChange={(e) => setDoctorAvailApplyToSpecialization(e.target.checked)}
-                        disabled={doctorAvailSaving}
-                        style={{ width: 18, height: 18 }}
-                      />
-                      <div style={{ fontSize: 13, fontWeight: 900, color: '#0f172a', lineHeight: 1.2 }}>
-                        Block all doctors in selected specialization
-                      </div>
-                      <div style={{ marginLeft: 'auto', fontSize: 12, color: '#64748b' }}>
-                        {doctorAvailSpecialization ? doctorAvailSpecialization : 'Select specialization above'}
-                      </div>
-                    </div>
-                    <div className="input-group" style={{ margin: 0 }}>
-                      <label>Date</label>
-                      <input
-                        className="white-input"
-                        type="date"
-                        value={doctorAvailAddException.date}
-                        onChange={(e) => {
-                          setDoctorAvailError('');
-                          setDoctorAvailAddException((v) => ({ ...v, date: e.target.value }));
-                        }}
-                        disabled={doctorAvailSaving || (!doctorAvailApplyToSpecialization && !scheduleReady)}
-                      />
-                    </div>
-                    <div className="input-group" style={{ margin: 0 }}>
-                      <label>Start (optional)</label>
-                      <select
-                        className="white-input"
-                        value={normalizeTimeInput(doctorAvailAddException.startTime) || ''}
-                        onChange={(e) => {
-                          setDoctorAvailError('');
-                          setDoctorAvailAddException((v) => ({ ...v, startTime: e.target.value }));
-                        }}
-                        disabled={doctorAvailSaving || (!doctorAvailApplyToSpecialization && !scheduleReady)}
-                      >
-                        <option value="">—</option>
-                        {timeOptions.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
-                      </select>
-                    </div>
-                    <div className="input-group" style={{ margin: 0 }}>
-                      <label>End (optional)</label>
-                      <select
-                        className="white-input"
-                        value={normalizeTimeInput(doctorAvailAddException.endTime) || ''}
-                        onChange={(e) => {
-                          setDoctorAvailError('');
-                          setDoctorAvailAddException((v) => ({ ...v, endTime: e.target.value }));
-                        }}
-                        disabled={doctorAvailSaving || (!doctorAvailApplyToSpecialization && !scheduleReady)}
-                      >
-                        <option value="">—</option>
-                        {timeOptions.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
-                      </select>
-                    </div>
-                    <div className="input-group" style={{ margin: 0 }}>
-                      <label>Note (optional)</label>
-                      <input
-                        className="white-input"
-                        value={doctorAvailAddException.note}
-                        onChange={(e) => {
-                          setDoctorAvailError('');
-                          setDoctorAvailAddException((v) => ({ ...v, note: e.target.value }));
-                        }}
-                        placeholder="e.g. Conference / Leave"
-                        disabled={doctorAvailSaving || (!doctorAvailApplyToSpecialization && !scheduleReady)}
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      className="btn-orange-sm"
-                      onClick={addDoctorAvailabilityException}
-                      disabled={doctorAvailSaving || (doctorAvailApplyToSpecialization ? !doctorAvailSpecialization : (!doctorAvailDoctorId || !scheduleReady))}
-                    >
-                      <Plus size={16} /> Block
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-gray shadow-btn"
-                      onClick={() => {
-                        if (doctorAvailApplyToSpecialization) deleteDoctorAvailabilityExceptionsBulk({ date: selectedDateKey });
-                        else if (selectedBlocked) deleteDoctorAvailabilityException(selectedBlocked.id);
-                      }}
-                      disabled={
-                        doctorAvailSaving ||
-                        (doctorAvailApplyToSpecialization ? (!doctorAvailSpecialization || !selectedDateKey) : (!scheduleReady || !selectedBlocked))
-                      }
-                    >
-                      <Trash2 size={16} /> Unblock
-                    </button>
-                  </div>
-
-                  <div style={{ marginTop: 12, border: '1px solid #e2e8f0', borderRadius: 12, overflow: 'hidden' }}>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1.1fr 1fr 1fr 2fr auto', gap: 0, padding: '10px 12px', background: '#f8fafc', fontSize: 12, fontWeight: 900, color: '#64748b' }}>
-                      <div>Date</div>
-                      <div>Start</div>
-                      <div>End</div>
-                      <div>Note</div>
-                      <div style={{ textAlign: 'right' }}>Action</div>
-                    </div>
-                    {sortedExceptions.length === 0 ? (
-                      <div style={{ padding: 12, color: '#64748b' }}>{doctorAvailDoctorId ? 'No blocked dates yet.' : 'Select a doctor first.'}</div>
-                    ) : (
-                      sortedExceptions.map((ex) => {
-                        const start = normalizeTimeInput(ex.startTime);
-                        const end = normalizeTimeInput(ex.endTime);
-                        return (
-                          <div key={String(ex.id)} style={{ display: 'grid', gridTemplateColumns: '1.1fr 1fr 1fr 2fr auto', padding: '10px 12px', borderTop: '1px solid #f1f5f9', alignItems: 'center', gap: 10 }}>
-                            <div style={{ fontWeight: 900, color: '#0f172a' }}>{String(ex.date || '').slice(0, 10) || '—'}</div>
-                            <div style={{ color: '#334155' }}>{start ? format12hLabel(start) : '—'}</div>
-                            <div style={{ color: '#334155' }}>{end ? format12hLabel(end) : '—'}</div>
-                            <div style={{ color: '#64748b' }}>{String(ex.note || '').trim() || '—'}</div>
-                            <div style={{ textAlign: 'right' }}>
-                              <button type="button" className="btn-gray shadow-btn" onClick={() => deleteDoctorAvailabilityException(ex.id)} disabled={doctorAvailSaving}>
-                                <Trash2 size={16} /> Delete
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </>
-              );
-            })()}
-          </div>
         </div>
       );
     }
