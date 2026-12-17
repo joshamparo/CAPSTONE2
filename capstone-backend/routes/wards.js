@@ -1,6 +1,8 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../utils/prisma');
+const { recordActivity } = require('../utils/activityAudit');
+
 const requireRole = require('../middleware/requireRole');
 const requireNurseDepartment = require('../middleware/requireNurseDepartment');
 const { sendError } = require('../utils/httpErrors');
@@ -526,13 +528,17 @@ router.post('/rooms', requireRole(['admin']), async (req, res) => {
     if (payload.bedCount !== null && payload.bedCount !== undefined) addParameter('bed_count', Number(payload.bedCount));
     if (payload.capacity !== null && payload.capacity !== undefined) addParameter('capacity', Number(payload.capacity));
 
-    await prisma.$executeRawUnsafe(
-      `
-        INSERT INTO public.ward_rooms (${columns.join(', ')})
-        VALUES (${values.join(', ')})
-      `,
-      ...parameters
-    );
+    await prisma.$transaction(async tx => {
+      const affected = await tx.$executeRawUnsafe(
+        `
+          INSERT INTO public.ward_rooms (${columns.join(', ')})
+          VALUES (${values.join(', ')})
+        `,
+        ...parameters
+      );
+      if (!affected) throw new Error('Room no longer exists. Refresh and try again.');
+      await recordActivity(tx,req.auth,{action:"Create Room",target:payload.roomCode,details:`Created room in ${payload.wardName}.`});
+    });
 
     buildWardRegistry._cache.payload = null;
     const registry = await buildWardRegistry();
@@ -588,14 +594,18 @@ router.patch('/rooms/:id', requireRole(['admin']), async (req, res) => {
     assignments.push(`updated_at = NOW()`);
     parameters.push(BigInt(roomId));
 
-    await prisma.$executeRawUnsafe(
-      `
-        UPDATE public.ward_rooms
-        SET ${assignments.join(', ')}
-        WHERE id = $${parameters.length}::bigint
-      `,
-      ...parameters
-    );
+    await prisma.$transaction(async tx => {
+      const affected = await tx.$executeRawUnsafe(
+        `
+          UPDATE public.ward_rooms
+          SET ${assignments.join(', ')}
+          WHERE id = $${parameters.length}::bigint
+        `,
+        ...parameters
+      );
+      if (!affected) throw new Error('Room no longer exists. Refresh and try again.');
+      await recordActivity(tx,req.auth,{action:"Update Room",target:roomId,details:`Updated room ${payload.roomCode} in ${payload.wardName}; status: ${payload.status}.`});
+    });
 
     buildWardRegistry._cache.payload = null;
     const registry = await buildWardRegistry();
@@ -629,7 +639,12 @@ router.post('/', requireRole(['admin']), async (req, res) => {
     if (color) data.color = color;
     else data.color = defaultColorForWard(name);
 
-    const newWard = await prisma.wards.create({ data });
+    const newWard = await prisma.$transaction(async tx => {
+      const ward = await tx.wards.create({ data });
+      await recordActivity(tx,req.auth,{action:'Create Ward',target:String(ward.id),details:`Created ward: ${name}.`});
+      return ward;
+    });
+    buildWardRegistry._cache.payload = null;
     res.status(201).json({ ...newWard, id: String(newWard.id) });
   } catch (err) {
     res.status(400).json({ message: err.message || 'Failed to create ward.' });
@@ -654,7 +669,11 @@ router.delete('/:id', requireRole(['admin']), async (req, res) => {
       return res.status(400).json({ message: 'Cannot delete a ward that still has rooms assigned.' });
     }
 
-    await prisma.wards.delete({ where: { id: BigInt(wardId) } });
+    await prisma.$transaction(async tx => {
+      await tx.wards.delete({ where: { id: BigInt(wardId) } });
+      await recordActivity(tx,req.auth,{action:'Delete Ward',target:wardId,details:`Deleted ward: ${ward.name}.`});
+    });
+    buildWardRegistry._cache.payload = null;
     res.json({ ok: true });
   } catch (err) {
     sendError(res, err, 'Failed to delete ward.');

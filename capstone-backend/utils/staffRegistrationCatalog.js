@@ -1,4 +1,5 @@
 const prisma = require('./prisma');
+const { recordActivity } = require('./activityAudit');
 const templates = {
  doctor: 'Doctor', nurse: 'Nurse', pharmacist: 'Pharmacist', staff: 'Office Staff',
  cashier: 'Cashier', doctor_secretary: 'Doctor Secretary', medtech: 'MedTech',
@@ -41,6 +42,7 @@ async function add(kind,body,auth) {
    if(current.roles.length>=105)throw fail('Role limit reached. Contact the system administrator.',409);
    if(['admin','administrator','patient','staff'].includes(name.toLowerCase())||current.roles.some(role=>role.name.toLowerCase()===name.toLowerCase()))throw fail('That role name already exists or is reserved.',409);
    const [role]=await tx.$queryRawUnsafe('INSERT INTO public.staff_registration_roles(name,access_template,created_by) VALUES($1,$2,$3) RETURNING id::text',name,body.accessTemplate,auth.email);
+   await recordActivity(tx,auth,{action:'Create Staff Role',target:role.id,details:`Created role: ${name}. Access template: ${body.accessTemplate}.`});
    return {id:role.id,name};
   }
   const role=current.roles.find(role=>role.id===body?.roleId);
@@ -53,6 +55,7 @@ async function add(kind,body,auth) {
   const routingDepartment=accessTemplate==='nurse'?body.routingDepartment:null;
   if(accessTemplate==='nurse'&&!current.nurseDepartments.includes(routingDepartment))throw fail('Choose an existing nursing department.');
   await tx.$executeRawUnsafe('INSERT INTO public.staff_registration_specializations(role_key,name,access_template,routing_department,created_by) VALUES($1,$2,$3,$4,$5)',role.id,name,accessTemplate,routingDepartment,auth.email);
+  await recordActivity(tx,auth,{action:'Create Staff Specialization',target:role.id,details:`Created specialization: ${name} for ${role.name}.`});
   return {roleId:role.id,name};
  },{maxWait:5000,timeout:15000});
 }
@@ -77,6 +80,7 @@ async function create(db,kind,args,classification,auth,linkedDoctorId) {
    await tx.$executeRawUnsafe('UPDATE public.accounts SET linked_doctor_id=$1::uuid WHERE id=$2',linkedDoctorId,saved.id);
   }
   if(classification)await tx.$executeRawUnsafe('INSERT INTO public.staff_registration_assignments(account_kind,account_id,role_key,role_name,specialization,access_template,created_by) VALUES($1,$2,$3,$4,$5,$6,$7)',kind,String(saved.id),classification.roleId,classification.roleName,classification.specialization,classification.accessTemplate,auth.email);
+  await recordActivity(tx,auth,{action:'Create Staff',target:`${kind}:${saved.id}`,details:`Registered ${classification?.roleName || saved.account_type || saved.roles || kind} account. Invitation delivery is handled separately.`});
   return saved;
  },{maxWait:5000,timeout:15000});
 }

@@ -206,7 +206,7 @@ function clone(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
-async function saveSystemSettings(partial = {}) {
+async function saveSystemSettings(partial = {}, auth) {
   const validated = validateSystemSettingsPatch(partial);
   await ensureSystemSettingsTable();
   const current = await getSystemSettings({ force: true });
@@ -225,18 +225,22 @@ async function saveSystemSettings(partial = {}) {
       : current.roles
   };
 
-  for (const [key, value] of Object.entries(next)) {
-    await prisma.$executeRawUnsafe(
-      `
-        INSERT INTO public.system_settings (key, value, updated_at)
-        VALUES ($1, $2::jsonb, NOW())
-        ON CONFLICT (key)
-        DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
-      `,
-      key,
-      JSON.stringify(value)
-    );
-  }
+  await prisma.$transaction(async tx => {
+    for (const [key, value] of Object.entries(next)) {
+      await tx.$executeRawUnsafe(
+        `
+          INSERT INTO public.system_settings (key, value, updated_at)
+          VALUES ($1, $2::jsonb, NOW())
+          ON CONFLICT (key)
+          DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+        `,
+        key,
+        JSON.stringify(value)
+      );
+    }
+
+      await require('./activityAudit').recordActivity(tx,auth,{action:'Update System Settings',target:'System Settings',details:`Updated settings: ${Object.keys(validated).sort().join(', ')}.`});
+  });
 
   cache = next;
   cacheExpiresAt = Date.now() + 10000;

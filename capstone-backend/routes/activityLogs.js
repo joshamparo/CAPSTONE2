@@ -7,18 +7,18 @@ const { createRateLimiter } = require('../utils/rateLimit');
 router.use(requireRole(['admin']));
 const auditWriteRateLimit = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 120, key: (req) => req.auth?.email || 'admin' });
 
-let activityLogsCache = { key: '', fetchedAt: 0, payload: null, promise: null };
-const ACTIVITY_LOGS_CACHE_MS = 5 * 1000;
+
 
 // @route   GET api/activity-logs
 // @desc    Get all activity logs sorted by newest
 // @access  Admin only
 router.get('/', async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
     try {
         const takeRaw = Number(req.query.take);
-        const take = Number.isFinite(takeRaw) ? Math.min(Math.max(takeRaw, 1), 500) : 200;
+        const take = Number.isFinite(takeRaw) ? Math.min(Math.max(Math.trunc(takeRaw), 1), 500) : 200;
         const skipRaw = Number(req.query.skip);
-        const skip = Number.isFinite(skipRaw) ? Math.min(Math.max(skipRaw, 0), 5000) : 0;
+        const skip = Number.isFinite(skipRaw) ? Math.min(Math.max(Math.trunc(skipRaw), 0), 2147483647) : 0;
 
         const startRaw = req.query.start;
         const endRaw = req.query.end;
@@ -27,11 +27,15 @@ router.get('/', async (req, res) => {
         const hasStart = start && !Number.isNaN(start.getTime());
         const hasEnd = end && !Number.isNaN(end.getTime());
 
+        if ((startRaw && !hasStart) || (endRaw && !hasEnd) || (hasStart && hasEnd && start > end)) {
+            return res.status(400).json({ message: 'Choose a valid activity log date range.' });
+        }
+
         const actionFilter = String(req.query.action || '').trim().toLowerCase();
         const actionWhere = actionFilter === 'create'
             ? { OR: [{ action: { contains: 'create', mode: 'insensitive' } }, { action: { contains: 'register', mode: 'insensitive' } }] }
             : actionFilter === 'update'
-                ? { OR: [{ action: { contains: 'update', mode: 'insensitive' } }, { action: { contains: 'edit', mode: 'insensitive' } }] }
+                ? { OR: ['update', 'edit', 'deactivate', 'reactivate', 'approve', 'reject', 'resolve', 'resend'].map(word => ({ action: { contains: word, mode: 'insensitive' } })) }
                 : actionFilter === 'delete'
                     ? { OR: [{ action: { contains: 'delete', mode: 'insensitive' } }, { action: { contains: 'remove', mode: 'insensitive' } }] }
                     : actionFilter && actionFilter !== 'all'
@@ -49,22 +53,10 @@ router.get('/', async (req, res) => {
         };
         const includeTotal = String(req.query.includeTotal || '') === '1';
 
-        const cacheKey = JSON.stringify({ take, skip, start: hasStart ? start.toISOString() : '', end: hasEnd ? end.toISOString() : '', actionFilter, includeTotal });
-        const now = Date.now();
-        if (activityLogsCache.payload && activityLogsCache.key === cacheKey && now - activityLogsCache.fetchedAt < ACTIVITY_LOGS_CACHE_MS) {
-            return res.json(activityLogsCache.payload);
-        }
-        if (activityLogsCache.promise && activityLogsCache.key === cacheKey) {
-            const payload = await activityLogsCache.promise;
-            return res.json(payload);
-        }
-
-        activityLogsCache.key = cacheKey;
-        activityLogsCache.promise = (async () => {
         const [logs, total] = await Promise.all([
             prisma.activity_logs.findMany({
                 where,
-                orderBy: { timestamp: 'desc' },
+                orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
                 take,
                 skip
             }),
@@ -76,16 +68,10 @@ router.get('/', async (req, res) => {
             ...log,
             id: log.id.toString()
         }));
-        activityLogsCache.fetchedAt = Date.now();
         const responsePayload = includeTotal
             ? { items: serializedLogs, total, take, skip }
             : serializedLogs;
-        activityLogsCache.payload = responsePayload;
-        return responsePayload;
-        })().finally(() => { activityLogsCache.promise = null; });
-
-        const payload = await activityLogsCache.promise;
-        return res.json(payload);
+        return res.json(responsePayload);
     } catch (err) {
         console.error(err.message);
         res.status(500).send('Server Error');
@@ -111,7 +97,6 @@ router.post('/', auditWriteRateLimit, async (req, res) => {
                 details: details
             }
         });
-        activityLogsCache = { key: '', fetchedAt: 0, payload: null, promise: null };
 
         // Convert BigInt id to string for JSON serialization
         res.json({

@@ -2,6 +2,8 @@ const router = require('express').Router();
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const prisma = require('../utils/prisma');
+const { recordActivity } = require('../utils/activityAudit');
+
 const requireRole = require('../middleware/requireRole');
 const { normalizeEmail, parseLimit, parseOffset } = require('../utils/normalize');
 const { resolveClinicalServicePricing } = require('../utils/clinicalServiceCatalog');
@@ -2849,29 +2851,33 @@ router.post('/', requireRole(['admin']), async (req, res) => {
         if (emergencyName2) emergencyContacts.push({ name: emergencyName2, relationship: emergencyRel2, contactNumber: emergencyContact2 });
         if (emergencyName3) emergencyContacts.push({ name: emergencyName3, relationship: emergencyRel3, contactNumber: emergencyContact3 });
 
-        const newPatient = await prisma.patients.create({
-            data: {
-                first_name: firstName,
-                last_name: lastName,
-                middle_name: middleName,
-                date_of_birth: dateOfBirth ? new Date(dateOfBirth) : null,
-                gender: gender,
-                // civilStatus does not exist on patients table based on schema
-                // nationality does not exist on patients table
-                blood_type: bloodType,
-                allergies: allergies,
-                philhealth_number: philHealthNumber,
-                contact_number: phone,
-                email: normalizedEmail || null,
-                street: street || streetAddress,
-                city: city,
-                province: province,
-                postal_code: postalCode,
-                country: country,
-                emergency_contacts: emergencyContacts.length > 0 ? emergencyContacts : null,
-            }
+        const newPatient = await prisma.$transaction(async tx => {
+            const saved = await tx.patients.create({
+                data: {
+                    first_name: firstName,
+                    last_name: lastName,
+                    middle_name: middleName,
+                    date_of_birth: dateOfBirth ? new Date(dateOfBirth) : null,
+                    gender: gender,
+                    // civilStatus does not exist on patients table based on schema
+                    // nationality does not exist on patients table
+                    blood_type: bloodType,
+                    allergies: allergies,
+                    philhealth_number: philHealthNumber,
+                    contact_number: phone,
+                    email: normalizedEmail || null,
+                    street: street || streetAddress,
+                    city: city,
+                    province: province,
+                    postal_code: postalCode,
+                    country: country,
+                    emergency_contacts: emergencyContacts.length > 0 ? emergencyContacts : null,
+                }
+            });
+            await recordActivity(tx,req.auth,{action:'Create Patient',target:`Patient:${saved.id}`,details:'Registered patient record.'});
+            return saved;
         });
-        
+
         res.status(201).json(newPatient);
     } catch (err) {
         res.status(500).json({ message: "Error creating patient" });
@@ -3020,21 +3026,24 @@ router.put('/:id', async (req, res) => {
         // Remove undefined fields
         Object.keys(prismaData).forEach(key => prismaData[key] === undefined && delete prismaData[key]);
 
-        const updatedPatient = await prisma.patients.update({
-            where: { id: patientId },
-            data: prismaData
+        const updatedPatient = await prisma.$transaction(async tx => {
+            const saved = await tx.patients.update({
+                where: { id: patientId },
+                data: prismaData
+            });
+
+            await tx.activity_logs.create({
+                data: {
+                    actor_name: getRequesterEmail(req) || 'authenticated-user',
+                    role: requesterRole,
+                    action: requesterRole === 'patient' ? 'Patient Profile Updated' : 'Patient Record Updated',
+                    target: `Patient:${patientId.slice(0, 8)}`,
+                    details: `Updated approved ${requesterRole} fields.`
+                }
+            });
+
+            return saved;
         });
-
-        await prisma.activity_logs.create({
-            data: {
-                actor_name: getRequesterEmail(req) || 'authenticated-user',
-                role: requesterRole,
-                action: requesterRole === 'patient' ? 'Patient Profile Updated' : 'Patient Record Updated',
-                target: `Patient:${patientId.slice(0, 8)}`,
-                details: `Updated approved ${requesterRole} fields.`
-            }
-        }).catch(() => {});
-
         res.json(updatedPatient);
     } catch (err) {
         if (err.code === 'P2025') {

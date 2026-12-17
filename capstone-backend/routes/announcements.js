@@ -730,29 +730,32 @@ router.post('/', requireRole(['admin']), announcementWriteRateLimit, async (req,
         if (expiresAtRaw && Number.isNaN(parsedExpires.getTime())) return res.status(400).json({ message: 'Invalid announcement expiry.' });
         const expires_at = parsedExpires && !Number.isNaN(parsedExpires.getTime()) ? parsedExpires : null;
 
-        const created = await prisma.announcements.create({
-            data: {
-                title: titleRaw,
-                content: contentRaw,
-                priority,
-                target,
-                author: authorRaw,
-                pinned: pinnedRaw,
-                expires_at
-            }
-        });
-        const announcement = created;
+        const announcement = await prisma.$transaction(async tx => {
+            const created = await tx.announcements.create({
+                data: {
+                    title: titleRaw,
+                    content: contentRaw,
+                    priority,
+                    target,
+                    author: authorRaw,
+                    pinned: pinnedRaw,
+                    expires_at
+                }
+            });
 
-        // Log Activity
-        await prisma.activity_logs.create({
-            data: {
-                actor_name: authorRaw,
-                role: 'Admin',
-                action: 'Create',
-                target: 'Announcement',
-                details: `Posted announcement: ${titleRaw}`
-            }
-        }).catch(() => {});
+            // Log Activity
+            await tx.activity_logs.create({
+                data: {
+                    actor_name: req.auth.email,
+                    role: 'Admin',
+                    action: 'Create',
+                    target: 'Announcement',
+                    details: `Posted announcement: ${titleRaw}`
+                }
+            });
+
+            return created;
+        });
 
         if (!announcement) return res.status(500).json({ message: 'Server Error' });
         broadcastAnnouncement(announcement);
@@ -779,29 +782,33 @@ router.patch('/:id', requireRole(['admin']), announcementWriteRateLimit, async (
         const parsedExpires = hasExpires ? new Date(expiresAt) : null;
         const nextExpires = parsedExpires && !Number.isNaN(parsedExpires.getTime()) ? parsedExpires : null;
 
-        const rows = await prisma.$queryRaw`
-            UPDATE announcements
-            SET
-              pinned = CASE WHEN ${hasPinned} THEN ${pinned} ELSE pinned END,
-              expires_at = CASE
-                WHEN ${clearExpiry} THEN NULL
-                WHEN ${hasExpires} THEN ${nextExpires}
-                ELSE expires_at
-              END
-            WHERE id = ${id}
-            RETURNING id, title, content, priority, target, author, pinned, expires_at, created_at
-        `;
-        const updated = Array.isArray(rows) ? rows[0] : null;
-        if (!updated) return res.status(404).json({ msg: 'Announcement not found' });
-        await prisma.activity_logs.create({
-            data: {
-                actor_name: String(req.auth?.email || 'Admin'),
-                role: 'Admin',
-                action: 'Update Announcement',
-                target: String(updated.id),
-                details: `Updated announcement controls: ${updated.title}`.slice(0, 1000)
-            }
-        }).catch(() => {});
+        const updated = await prisma.$transaction(async tx => {
+            const rows = await tx.$queryRaw`
+                UPDATE announcements
+                SET
+                  pinned = CASE WHEN ${hasPinned} THEN ${pinned} ELSE pinned END,
+                  expires_at = CASE
+                    WHEN ${clearExpiry} THEN NULL
+                    WHEN ${hasExpires} THEN ${nextExpires}
+                    ELSE expires_at
+                  END
+                WHERE id = ${id}
+                RETURNING id, title, content, priority, target, author, pinned, expires_at, created_at
+            `;
+            const updated = Array.isArray(rows) ? rows[0] : null;
+            if (!updated) return null;
+            await tx.activity_logs.create({
+                data: {
+                    actor_name: String(req.auth?.email || 'Admin'),
+                    role: 'Admin',
+                    action: 'Update Announcement',
+                    target: String(updated.id),
+                    details: `Updated announcement controls: ${updated.title}`.slice(0, 1000)
+                }
+            });
+            return updated;
+        });
+        if (!updated) return res.status(404).json({msg:'Announcement not found'});
         res.json({ ...updated, id: updated.id.toString(), createdAt: updated.created_at, expiresAt: updated.expires_at });
     } catch (err) {
         console.error(err.message);
@@ -822,19 +829,22 @@ router.delete('/:id', requireRole(['admin']), announcementWriteRateLimit, async 
             return res.status(404).json({ msg: 'Announcement not found' });
         }
 
-        await prisma.announcements.delete({
-            where: { id: BigInt(req.params.id) }
-        });
+        await prisma.$transaction(async tx => {
+            await tx.announcements.delete({
+                where: { id: BigInt(req.params.id) }
+            });
 
-        // Log Activity
-        await prisma.activity_logs.create({
-            data: {
-                actor_name: String(req.auth?.email || 'Admin'),
-                role: 'Admin',
-                action: 'Delete',
-                target: 'Announcement',
-                details: `Deleted announcement: ${announcement.title}`
-            }
+            // Log Activity
+            await tx.activity_logs.create({
+                data: {
+                    actor_name: String(req.auth?.email || 'Admin'),
+                    role: 'Admin',
+                    action: 'Delete',
+                    target: 'Announcement',
+                    details: `Deleted announcement: ${announcement.title}`
+                }
+            });
+
         });
 
         res.json({ msg: 'Announcement removed' });

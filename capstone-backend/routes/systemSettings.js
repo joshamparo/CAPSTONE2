@@ -1,6 +1,5 @@
 const express = require('express');
 const requireRole = require('../middleware/requireRole');
-const prisma = require('../utils/prisma');
 const { getSystemSettings, saveSystemSettings } = require('../utils/systemSettingsStore');
 const { createRateLimiter } = require('../utils/rateLimit');
 const { sendError } = require('../utils/httpErrors');
@@ -55,16 +54,7 @@ router.get('/', requireRole(['admin']), async (_req, res) => {
 router.put('/', requireRole(['admin']), settingsWriteRateLimit, async (req, res) => {
   try {
     const incoming = req.body && typeof req.body === 'object' ? req.body : {};
-    const settings = await saveSystemSettings(incoming);
-    await prisma.activity_logs.create({
-      data: {
-        actor_name: req.auth.email,
-        role: 'Admin',
-        action: 'Update System Settings',
-        target: Object.keys(incoming).sort().join(', '),
-        details: `Updated approved settings keys: ${Object.keys(incoming).sort().join(', ')}`.slice(0, 1000)
-      }
-    }).catch(() => {});
+    const settings = await saveSystemSettings(incoming, req.auth);
     res.json(settings);
   } catch (err) {
     sendError(res, err, 'Failed to save system settings.');

@@ -3216,7 +3216,6 @@ function AdminDashboard() {
             },
             body: JSON.stringify(newUser)
           });
-              await logActivity('Create', `Registered new staff: ${newUser.firstName} ${newUser.lastName}`, `Staff: ${newUser.email}`);
               setSuccessMessage("Staff account created successfully.");
               
               handleReset();
@@ -3269,7 +3268,6 @@ function AdminDashboard() {
                             },
                             body: JSON.stringify(newUser)
                           });
-                          await logActivity('Create', `Registered new staff: ${newUser.firstName} ${newUser.lastName}`, `Staff: ${newUser.email}`);
                           setSuccessMessage("Staff account created successfully.");
 
                           handleReset();
@@ -3651,7 +3649,6 @@ function AdminDashboard() {
           },
           body: JSON.stringify(newUser),
         });
-        await logActivity('Create', `Registered new patient: ${newUser.firstName} ${newUser.lastName}`, `Patient: ${newUser.email}`);
         setSuccessMessage("Patient account created successfully!");
         setShowSuccessModal(true);
         e.target.reset();

@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const prisma = require('../utils/prisma');
+const { recordActivity } = require('../utils/activityAudit');
 const requireRole = require('../middleware/requireRole');
 const { sendError } = require('../utils/httpErrors');
 
@@ -233,20 +234,10 @@ router.post('/', async (req, res) => {
         VALUES (${itemType}, ${itemId}, ${itemName}, ${requestedQty}, ${priority}, 'Pending', ${note}, ${requestedBy}, now())
         RETURNING id, item_type, item_id, item_name, requested_qty, fulfilled_qty, priority, status, note, requested_by, fulfilled_by, created_at, updated_at
       `;
-      return Array.isArray(rows) ? rows[0] : rows;
+      const created = Array.isArray(rows) ? rows[0] : rows;
+      await recordActivity(tx,req.auth,{action:'Create Restock Request',target:`Restock:${created.id}`,details:`Requested ${requestedQty} of ${itemName || 'item'}.`});
+      return created;
     });
-
-    if (requestedBy) {
-      prisma.activity_logs.create({
-        data: {
-          actor_name: requestedBy,
-          role: actorRole || 'Staff',
-          action: 'Create',
-          target: `Restock:${itemType}:${itemId.toString()}`,
-          details: `Requested restock for ${created?.item_name || 'item'} (qty ${requestedQty})`
-        }
-      }).catch(() => {});
-    }
 
     res.status(201).json(serializeRow(created));
   } catch (err) {
@@ -291,26 +282,21 @@ router.patch('/:id', async (req, res) => {
       if (currentStatus !== 'Pending') {
         return res.status(409).json({ message: 'Only pending requests can be approved.' });
       }
-      const rows = await prisma.$queryRaw`
-        UPDATE restock_requests
-        SET status = 'In Progress',
-            fulfilled_by = ${fulfilledBy},
-            updated_at = now()
-        WHERE id = ${id}
-        RETURNING id, item_type, item_id, item_name, requested_qty, fulfilled_qty, priority, status, note, requested_by, fulfilled_by, created_at, updated_at
-      `;
-      const updated = Array.isArray(rows) ? rows[0] : rows;
-      if (fulfilledBy) {
-        prisma.activity_logs.create({
-          data: {
-            actor_name: fulfilledBy,
-            role: actorRole || 'Admin',
-            action: 'Update',
-            target: `Restock:${existing.item_type}:${existing.item_id.toString()}`,
-            details: `Approved restock request for ${existing.item_name || 'item'}`
-          }
-        }).catch(() => {});
-      }
+      const updated = await prisma.$transaction(async tx => {
+        const rows = await tx.$queryRaw`
+          UPDATE restock_requests
+          SET status = 'In Progress',
+              fulfilled_by = ${fulfilledBy},
+              updated_at = now()
+          WHERE id = ${id} AND status = 'Pending'
+          RETURNING id, item_type, item_id, item_name, requested_qty, fulfilled_qty, priority, status, note, requested_by, fulfilled_by, created_at, updated_at
+        `;
+        const updated = Array.isArray(rows) ? rows[0] : rows;
+        if (!updated) return null;
+        await recordActivity(tx,req.auth,{action:'Update Restock Request',target:`Restock:${id}`,details:'Approved restock request.'});
+        return updated;
+      });
+      if (!updated) return res.status(409).json({message:'Request was already processed by another user.'});
       return res.json(serializeRow(updated));
     }
 
@@ -318,26 +304,20 @@ router.patch('/:id', async (req, res) => {
       if (currentStatus !== 'Pending' && currentStatus !== 'In Progress') {
         return res.status(409).json({ message: 'Request is already closed.' });
       }
-      const rows = await prisma.$queryRaw`
-        UPDATE restock_requests
-        SET status = 'Rejected', fulfilled_by = ${fulfilledBy}, updated_at = now()
-        WHERE id = ${id}
-          AND status IN ('Pending', 'In Progress')
-        RETURNING id, item_type, item_id, item_name, requested_qty, fulfilled_qty, priority, status, note, requested_by, fulfilled_by, created_at, updated_at
-      `;
-      const updated = Array.isArray(rows) ? rows[0] : rows;
-      if (!updated) return res.status(409).json({ message: 'Request was already processed by another user.' });
-      if (fulfilledBy) {
-        prisma.activity_logs.create({
-          data: {
-            actor_name: fulfilledBy,
-            role: actorRole || 'Pharmacist',
-            action: 'Update',
-            target: `Restock:${existing.item_type}:${existing.item_id.toString()}`,
-            details: `Rejected restock request for ${existing.item_name || 'item'}`
-          }
-        }).catch(() => {});
-      }
+      const updated = await prisma.$transaction(async tx => {
+        const rows = await tx.$queryRaw`
+          UPDATE restock_requests
+          SET status = 'Rejected', fulfilled_by = ${fulfilledBy}, updated_at = now()
+          WHERE id = ${id}
+            AND status IN ('Pending', 'In Progress')
+          RETURNING id, item_type, item_id, item_name, requested_qty, fulfilled_qty, priority, status, note, requested_by, fulfilled_by, created_at, updated_at
+        `;
+        const updated = Array.isArray(rows) ? rows[0] : rows;
+        if (!updated) return null;
+        await recordActivity(tx,req.auth,{action:'Update Restock Request',target:`Restock:${id}`,details:'Rejected restock request.'});
+        return updated;
+      });
+      if (!updated) return res.status(409).json({message:'Request was already processed by another user.'});
       return res.json(serializeRow(updated));
     }
 
@@ -356,6 +336,8 @@ router.patch('/:id', async (req, res) => {
     const itemId = BigInt(existing.item_id);
 
     const updated = await prisma.$transaction(async (tx) => {
+      const [locked] = await tx.$queryRaw`SELECT status FROM restock_requests WHERE id = ${id} FOR UPDATE`;
+      if (!locked || !['Pending','In Progress'].includes(locked.status)) throw new Error('Request was already processed by another user.');
       if (itemType === 'medicine') {
         const med = await tx.medicines.findUnique({ where: { id: itemId } });
         if (!med) throw new Error('Medicine not found');
@@ -411,20 +393,10 @@ router.patch('/:id', async (req, res) => {
         WHERE id = ${id}
         RETURNING id, item_type, item_id, item_name, requested_qty, fulfilled_qty, priority, status, note, requested_by, fulfilled_by, created_at, updated_at
       `;
-      return Array.isArray(rows) ? rows[0] : rows;
+      const saved = Array.isArray(rows) ? rows[0] : rows;
+      await recordActivity(tx,req.auth,{action:'Update Restock Request',target:`Restock:${id}`,details:`Fulfilled restock request (qty ${fulfilledQty}).`});
+      return saved;
     });
-
-    if (fulfilledBy) {
-      prisma.activity_logs.create({
-        data: {
-          actor_name: fulfilledBy,
-          role: actorRole || 'Pharmacist',
-          action: 'Update',
-          target: `Restock:${existing.item_type}:${existing.item_id.toString()}`,
-          details: `Fulfilled restock for ${existing.item_name || 'item'} (qty ${fulfilledQty})`
-        }
-      }).catch(() => {});
-    }
 
     res.json(serializeRow(updated));
   } catch (err) {

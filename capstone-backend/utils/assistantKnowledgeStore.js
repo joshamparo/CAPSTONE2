@@ -176,8 +176,8 @@ async function findKnowledgeAnswer({ role = 'public', text = '', preferredLangua
 
 function invalidateKnowledgeCache() { cache = null; cacheExpiresAt = 0; }
 
-async function writeHistory(entryId, action, snapshot, actor) {
-  await prisma.$executeRawUnsafe(
+async function writeHistory(tx, entryId, action, snapshot, actor) {
+  await tx.$executeRawUnsafe(
     `INSERT INTO public.assistant_knowledge_history (id, entry_id, action, snapshot, changed_by) VALUES ($1::uuid, $2::uuid, $3, $4::jsonb, $5)`,
     crypto.randomUUID(), entryId, action, JSON.stringify(snapshot), actor
   );
@@ -186,32 +186,40 @@ async function writeHistory(entryId, action, snapshot, actor) {
 async function createKnowledgeEntry(input, actor) {
   const item = validateKnowledgeEntry(input);
   const id = crypto.randomUUID();
-  const rows = await prisma.$queryRawUnsafe(`
-    INSERT INTO public.assistant_knowledge_entries
-      (id, key, type, title, answer_en, answer_tl, keywords, audience_roles, department, price_php, notes, active, status, module, effective_from, expires_at, last_verified_at, reviewed_by, reviewed_at, updated_by)
-    VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
-    RETURNING *
-  `, id, item.key, item.type, item.title, item.answerEn, item.answerTl, JSON.stringify(item.keywords), JSON.stringify(item.audienceRoles), item.department, item.pricePHP, item.notes, item.active, item.status, item.module, item.effectiveFrom, item.expiresAt, item.lastVerifiedAt, item.active ? actor : null, item.active ? new Date() : null, actor);
-  const created = mapRow(rows[0]);
-  await writeHistory(id, 'create', created, actor);
+  const created = await prisma.$transaction(async tx => {
+    const rows = await tx.$queryRawUnsafe(`
+      INSERT INTO public.assistant_knowledge_entries
+        (id, key, type, title, answer_en, answer_tl, keywords, audience_roles, department, price_php, notes, active, status, module, effective_from, expires_at, last_verified_at, reviewed_by, reviewed_at, updated_by)
+      VALUES ($1::uuid, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+      RETURNING *
+    `, id, item.key, item.type, item.title, item.answerEn, item.answerTl, JSON.stringify(item.keywords), JSON.stringify(item.audienceRoles), item.department, item.pricePHP, item.notes, item.active, item.status, item.module, item.effectiveFrom, item.expiresAt, item.lastVerifiedAt, item.active ? actor : null, item.active ? new Date() : null, actor);
+    const created = mapRow(rows[0]);
+    await writeHistory(tx, id, 'create', created, actor);
+    await require('./activityAudit').recordActivity(tx,{email:actor,role:'admin'},{action:'Create Chatbot Knowledge',target:created.key,details:'Created chatbot knowledge entry.'});
+    return created;
+  });
   invalidateKnowledgeCache();
   return created;
 }
 
 async function updateKnowledgeEntry(id, input, actor) {
   const item = validateKnowledgeEntry(input, { existing: true });
-  const rows = await prisma.$queryRawUnsafe(`
-    UPDATE public.assistant_knowledge_entries SET
-      key=$2, type=$3, title=$4, answer_en=$5, answer_tl=$6, keywords=$7::jsonb,
-      audience_roles=$8::jsonb, department=$9, price_php=$10, notes=$11, active=$12, status=$13,
-      module=$14, effective_from=$15, expires_at=$16, last_verified_at=$17,
-      reviewed_by=CASE WHEN $12 THEN $18 ELSE reviewed_by END,
-      reviewed_at=CASE WHEN $12 THEN now() ELSE reviewed_at END, updated_by=$18, updated_at=now()
-    WHERE id=$1::uuid RETURNING *
-  `, id, item.key, item.type, item.title, item.answerEn, item.answerTl, JSON.stringify(item.keywords), JSON.stringify(item.audienceRoles), item.department, item.pricePHP, item.notes, item.active, item.status, item.module, item.effectiveFrom, item.expiresAt, item.lastVerifiedAt, actor);
-  if (!rows[0]) throw Object.assign(new Error('Knowledge entry not found.'), { statusCode: 404 });
-  const updated = mapRow(rows[0]);
-  await writeHistory(id, item.active ? 'update' : 'deactivate', updated, actor);
+  const updated = await prisma.$transaction(async tx => {
+    const rows = await tx.$queryRawUnsafe(`
+      UPDATE public.assistant_knowledge_entries SET
+        key=$2, type=$3, title=$4, answer_en=$5, answer_tl=$6, keywords=$7::jsonb,
+        audience_roles=$8::jsonb, department=$9, price_php=$10, notes=$11, active=$12, status=$13,
+        module=$14, effective_from=$15, expires_at=$16, last_verified_at=$17,
+        reviewed_by=CASE WHEN $12 THEN $18 ELSE reviewed_by END,
+        reviewed_at=CASE WHEN $12 THEN now() ELSE reviewed_at END, updated_by=$18, updated_at=now()
+      WHERE id=$1::uuid RETURNING *
+    `, id, item.key, item.type, item.title, item.answerEn, item.answerTl, JSON.stringify(item.keywords), JSON.stringify(item.audienceRoles), item.department, item.pricePHP, item.notes, item.active, item.status, item.module, item.effectiveFrom, item.expiresAt, item.lastVerifiedAt, actor);
+    if (!rows[0]) throw Object.assign(new Error('Knowledge entry not found.'), { statusCode: 404 });
+    const updated = mapRow(rows[0]);
+    await writeHistory(tx, id, item.active ? 'update' : 'deactivate', updated, actor);
+    await require('./activityAudit').recordActivity(tx,{email:actor,role:'admin'},{action:'Update Chatbot Knowledge',target:updated.key,details:'Updated chatbot knowledge entry.'});
+    return updated;
+  });
   invalidateKnowledgeCache();
   return updated;
 }

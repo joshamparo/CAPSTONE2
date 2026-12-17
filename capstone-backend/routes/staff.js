@@ -7,6 +7,8 @@ const multer = require('multer');
 const { createClient } = require('@supabase/supabase-js');
 const { Prisma } = require('@prisma/client');
 const prisma = require('../utils/prisma');
+const { recordActivity } = require('../utils/activityAudit');
+
 const requireRole = require('../middleware/requireRole');
 const { normalizeEmail, normalizeRole } = require('../utils/normalize');
 const { createSessionToken } = require('../utils/sessionToken');
@@ -553,42 +555,18 @@ router.post('/logout', requireRole(STAFF_ACCOUNT_TYPES), async (req, res) => {
         else if (normalized === 'admin' || normalized === 'cashier' || normalized === 'doctor_secretary') modelType = 'accounts';
         else modelType = 'staff';
 
-        let user;
-        if (modelType === 'accounts') {
-            user = await prisma.accounts.findUnique({ where: { id: Number(id) } });
-            await prisma.accounts.update({
-                where: { id: Number(id) },
-                data: { session_version: { increment: 1 } }
+        await prisma.$transaction(async tx => {
+            const where = modelType === 'accounts' ? {id: Number(id)} : {id};
+            await tx[modelType].update({
+                where,
+                data: {session_version: {increment: 1}, ...(modelType === 'accounts' ? {} : {status: 'Offline'})}
             });
-        } else {
-            user = await prisma[modelType].update({
-                where: { id },
-                data: { status: 'Offline', session_version: { increment: 1 } }
-            });
-        }
+            await recordActivity(tx,req.auth,{action:'Logout',target:'System',details:'User logged out.'});
+        });
         try {
             await setPresenceOffline(modelType, id);
         } catch (_) {}
 
-        if (user) {
-            // Log Activity
-            try {
-                const actorName = modelType === 'accounts' ? user.name : `${user.first_name || ''} ${user.last_name || ''}`.trim();
-                const userRole = modelType === 'accounts' ? user.roles : user.account_type;
-                await prisma.activity_logs.create({
-                    data: {
-                        actor_name: actorName || 'Unknown',
-                        role: userRole ? userRole.charAt(0).toUpperCase() + userRole.slice(1) : 'Unknown',
-                        action: 'Logout',
-                        details: 'User logged out',
-                        target: 'System',
-                    }
-                });
-            } catch (logErr) {
-                console.error("Logout logging failed:", logErr);
-            }
-        }
-        
         res.json({ message: "Logged out successfully" });
     } catch (err) {
         sendError(res, err, 'Unable to sign in.');
@@ -778,9 +756,9 @@ router.post('/avatar', requireRole(STAFF_ACCOUNT_TYPES), upload.single('avatar')
         const versionedPublicUrl = `${publicUrl}${publicUrl.includes('?') ? '&' : '?'}v=${Date.now()}`;
 
         const updateWhere = modelType === 'accounts' ? { id: Number(target.id) } : { id: String(target.id) };
-        await prisma[modelType].update({
-            where: updateWhere,
-            data: { avatar_url: versionedPublicUrl }
+        await prisma.$transaction(async tx => {
+            await tx[modelType].update({where: updateWhere,data: {avatar_url: versionedPublicUrl}});
+            await recordActivity(tx,req.auth,{action:'Update Profile Photo',target:`${modelType}:${target.id}`,details:'Updated profile photo.'});
         });
 
         res.json({ avatarUrl: versionedPublicUrl });
@@ -1120,9 +1098,12 @@ router.post('/resend-invitation', requireRole(['admin']), invitationRateLimit, a
             return res.status(409).json({ message: 'This account is already activated. Use password recovery if access was lost.' });
         }
         const invitation = createPasswordResetToken();
-        await prisma[model].update({
-            where: { id: user.id },
-            data: { must_change_password: true, reset_password_token: invitation.tokenHash, reset_password_expires: invitation.expiresAt }
+        await prisma.$transaction(async tx => {
+            await tx[model].update({
+                where: { id: user.id },
+                data: { must_change_password: true, reset_password_token: invitation.tokenHash, reset_password_expires: invitation.expiresAt }
+            });
+            await recordActivity(tx,req.auth,{action:'Update Staff Invitation',target:email,details:'Renewed setup invitation. Email delivery is handled separately.'});
         });
         const name = String(user.name || `${user.first_name || ''} ${user.last_name || ''}`).trim() || 'Staff member';
         const delivery = await deliverStaffInvitation({ name, email, rawToken: invitation.token });
@@ -1158,31 +1139,20 @@ router.post('/login/otp/verify', otpVerifyRateLimit, async (req, res) => {
                 ? 'Too many incorrect attempts. Please sign in again.'
                 : `Invalid verification code. ${5 - attempts} attempt${5 - attempts === 1 ? '' : 's'} remaining.` });
         }
-        const consumed = await prisma.$queryRawUnsafe(
+        const user = await findUserByModelAndId(challenge.user_model, challenge.user_id);
+        if (!user || user.is_active === false) return res.status(403).json({ message: 'This account is unavailable. Contact an administrator.' });
+        const consumed = await prisma.$transaction(async tx => {
+            const rows = await tx.$queryRawUnsafe(
             `UPDATE public.login_otp_challenges SET consumed_at = now()
              WHERE id = $1::uuid AND consumed_at IS NULL AND expires_at > now() AND attempts < 5 RETURNING user_id, user_model`, challengeId
         );
-        if (!consumed?.[0]) return res.status(400).json({ message: 'This verification request is no longer valid. Please sign in again.' });
-        const user = await findUserByModelAndId(challenge.user_model, challenge.user_id);
-        if (!user || user.is_active === false) return res.status(403).json({ message: 'This account is unavailable. Contact an administrator.' });
-        const responseBody = await authenticatedUserResponse(user, challenge.user_model);
-
-        // Presence and audit logging are important operational side effects,
-        // but neither is required to issue the already-verified signed session.
-        // Start both after preparing the response and do not put them on the
-        // user's critical login path.
-        res.json(responseBody);
-        void Promise.allSettled([
-            setPresenceOnline(challenge.user_model, user.id),
-            prisma.activity_logs.create({ data: {
-            actor_name: user.first_name || user.last_name ? `${user.first_name || ''} ${user.last_name || ''}`.trim() : (user.name || challenge.email.split('@')[0]),
-            role: challenge.role.charAt(0).toUpperCase() + challenge.role.slice(1), action: 'Login', details: 'Signed in using a one-time password.', target: 'System'
-            }})
-        ]).then((results) => {
-            results.forEach((result, index) => {
-                if (result.status === 'rejected') console.error(index === 0 ? 'Login presence update failed:' : 'Login logging failed:', result.reason?.message || result.reason);
-            });
+            if (rows?.[0]) await recordActivity(tx,{email:challenge.email,role:challenge.role},{action:'Login',target:'System',details:'Signed in using a one-time password.'});
+            return rows;
         });
+        if (!consumed?.[0]) return res.status(400).json({ message: 'This verification request is no longer valid. Please sign in again.' });
+        const responseBody = await authenticatedUserResponse(user, challenge.user_model);
+        res.json(responseBody);
+        void setPresenceOnline(challenge.user_model, user.id).catch(error => console.error('Login presence update failed:', error.message));
         console.log('[OTP timing]', { status: 200, durationMs: Date.now() - verifyStartedAt });
         return;
     } catch (error) {
@@ -1417,18 +1387,22 @@ router.put('/settings', requireRole(STAFF_ACCOUNT_TYPES), async (req, res) => {
         const prefs = incoming.prefs && typeof incoming.prefs === 'object' ? incoming.prefs : incoming;
         const payload = JSON.stringify(prefs || {});
 
-        const rows = await prisma.$queryRawUnsafe(
-            `
-                INSERT INTO user_settings (user_email, user_role, prefs, created_at, updated_at)
-                VALUES ($1, $2, $3::jsonb, now(), now())
-                ON CONFLICT (user_email, user_role)
-                DO UPDATE SET prefs = user_settings.prefs || EXCLUDED.prefs, updated_at = now()
-                RETURNING prefs, updated_at
-            `,
-            email,
-            role,
-            payload
-        ).catch(() => null);
+        const rows = await prisma.$transaction(async tx => {
+            const saved = await tx.$queryRawUnsafe(
+                `
+                    INSERT INTO user_settings (user_email, user_role, prefs, created_at, updated_at)
+                    VALUES ($1, $2, $3::jsonb, now(), now())
+                    ON CONFLICT (user_email, user_role)
+                    DO UPDATE SET prefs = user_settings.prefs || EXCLUDED.prefs, updated_at = now()
+                    RETURNING prefs, updated_at
+                `,
+                email,
+                role,
+                payload
+            );
+            await recordActivity(tx,req.auth,{action:'Update Account Settings',target:email,details:'Updated account preferences.'});
+            return saved;
+        });
 
         const row = Array.isArray(rows) ? rows[0] : null;
         res.json({ prefs: row?.prefs || {}, updatedAt: row?.updated_at || null });
@@ -2746,37 +2720,40 @@ router.put('/:id', requireRole(STAFF_ACCOUNT_TYPES), async (req, res) => {
             delete updateData.department;
         }
 
-        const updatedUser = await prisma[model].update({
-            where: updateWhere,
-            data: updateData
-        });
+        if (model === 'accounts' && department !== undefined) await ensureUserSettingsSchema();
+        const updatedUser = await prisma.$transaction(async tx => {
+            const updatedUser = await tx[model].update({
+                where: updateWhere,
+                data: updateData
+            });
 
-        if (model === 'accounts' && department !== undefined) {
-            await ensureUserSettingsSchema();
-            const payload = JSON.stringify({ profileDepartment: String(department || '').trim() });
-            await prisma.$executeRawUnsafe(
-                `INSERT INTO public.user_settings (user_email, user_role, prefs, created_at, updated_at)
-                 VALUES ($1, $2, $3::jsonb, now(), now())
-                 ON CONFLICT (user_email, user_role)
-                 DO UPDATE SET prefs = user_settings.prefs || EXCLUDED.prefs, updated_at = now()`,
-                normalizeEmail(updatedUser.email || emailClean),
-                originalRole,
-                payload
-            );
-        }
-
-        const auditFields = ['name', 'first_name', 'last_name', 'email', 'phone', 'contact_number', 'department', 'specialization', 'status'];
-        const before = Object.fromEntries(auditFields.filter((key) => user[key] !== undefined).map((key) => [key, typeof user[key] === 'bigint' ? user[key].toString() : user[key]]));
-        const after = Object.fromEntries(auditFields.filter((key) => updatedUser[key] !== undefined).map((key) => [key, typeof updatedUser[key] === 'bigint' ? updatedUser[key].toString() : updatedUser[key]]));
-        await prisma.activity_logs.create({
-            data: {
-                actor_name: normalizeEmail(req.auth?.email || req.headers['x-user-email'] || '') || 'staff',
-                role: requesterRole || 'staff',
-                action: 'Update Staff',
-                target: emailClean || String(req.params.id),
-                details: JSON.stringify({ model, before, after }).slice(0, 3000)
+            if (model === 'accounts' && department !== undefined) {
+                const payload = JSON.stringify({ profileDepartment: String(department || '').trim() });
+                await tx.$executeRawUnsafe(
+                    `INSERT INTO public.user_settings (user_email, user_role, prefs, created_at, updated_at)
+                     VALUES ($1, $2, $3::jsonb, now(), now())
+                     ON CONFLICT (user_email, user_role)
+                     DO UPDATE SET prefs = user_settings.prefs || EXCLUDED.prefs, updated_at = now()`,
+                    normalizeEmail(updatedUser.email || emailClean),
+                    originalRole,
+                    payload
+                );
             }
-        }).catch(() => {});
+
+            const auditFields = ['name', 'first_name', 'last_name', 'email', 'phone', 'contact_number', 'department', 'specialization', 'status'];
+            const before = Object.fromEntries(auditFields.filter((key) => user[key] !== undefined).map((key) => [key, typeof user[key] === 'bigint' ? user[key].toString() : user[key]]));
+            const after = Object.fromEntries(auditFields.filter((key) => updatedUser[key] !== undefined).map((key) => [key, typeof updatedUser[key] === 'bigint' ? updatedUser[key].toString() : updatedUser[key]]));
+            await tx.activity_logs.create({
+                data: {
+                    actor_name: normalizeEmail(req.auth?.email || req.headers['x-user-email'] || '') || 'staff',
+                    role: requesterRole || 'staff',
+                    action: 'Update Staff',
+                    target: emailClean || String(req.params.id),
+                    details: JSON.stringify({ model, before, after }).slice(0, 3000)
+                }
+            });
+            return updatedUser;
+        });
         router._staffListCache = null;
         
         const { password: _password, reset_password_token: _resetToken, reset_password_expires: _resetExpiry, ...safeUpdatedUser } = updatedUser;

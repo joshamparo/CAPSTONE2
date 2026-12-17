@@ -1,5 +1,7 @@
 const express = require('express');
 const prisma = require('../utils/prisma');
+const { recordActivity } = require('../utils/activityAudit');
+
 const requireRole = require('../middleware/requireRole');
 const { validateIncident } = require('../utils/incidentValidation');
 
@@ -65,30 +67,34 @@ router.post('/', requireRole(['admin', 'nurse']), async (req, res) => {
     const reporterEmail = String(req.auth?.email || '').trim().toLowerCase();
     if (!reporterEmail) return res.status(401).json({ message: 'Authenticated reporter is required.' });
 
-    const rows = await prisma.$queryRawUnsafe(
-      `
-        INSERT INTO public.incidents
-          (incident_date, incident_time, incident_type, location, description, action_taken,
-           created_by_email, status, severity, escalated_to, patient_id, patient_name, follow_up_status)
-        VALUES
-          ($1::date, $2::time, $3, $4, $5, $6, $7, 'submitted', $8, $9, $10::uuid, $11, $12)
-        RETURNING id::text AS id, created_at, updated_at, created_by_email, incident_type, incident_date,
-                  incident_time, location, description, action_taken, status, severity,
-                  escalated_to, patient_id::text AS patient_id, patient_name, follow_up_status
-      `,
-      value.incidentDate,
-      value.incidentTime,
-      value.incidentType,
-      value.location,
-      value.description,
-      value.actionTaken,
-      reporterEmail,
-      value.severity,
-      value.escalatedTo,
-      value.patientId,
-      value.patientName,
-      value.followUpStatus
-    );
+    const rows = await prisma.$transaction(async tx => {
+      const saved = await tx.$queryRawUnsafe(
+        `
+          INSERT INTO public.incidents
+            (incident_date, incident_time, incident_type, location, description, action_taken,
+             created_by_email, status, severity, escalated_to, patient_id, patient_name, follow_up_status)
+          VALUES
+            ($1::date, $2::time, $3, $4, $5, $6, $7, 'submitted', $8, $9, $10::uuid, $11, $12)
+          RETURNING id::text AS id, created_at, updated_at, created_by_email, incident_type, incident_date,
+                    incident_time, location, description, action_taken, status, severity,
+                    escalated_to, patient_id::text AS patient_id, patient_name, follow_up_status
+        `,
+        value.incidentDate,
+        value.incidentTime,
+        value.incidentType,
+        value.location,
+        value.description,
+        value.actionTaken,
+        reporterEmail,
+        value.severity,
+        value.escalatedTo,
+        value.patientId,
+        value.patientName,
+        value.followUpStatus
+      );
+      if(saved?.[0]) await recordActivity(tx,req.auth,{action:'Create Incident',target:saved[0].id,details:`Incident status: ${saved[0].status}.`});
+      return saved;
+    });
 
     res.status(201).json(serialize(Array.isArray(rows) ? rows[0] : null));
   } catch (error) {
@@ -104,23 +110,27 @@ router.patch('/:id/status', requireRole(['admin']), async (req, res) => {
     const next = normalizeIncidentStatus(req.body?.status);
     if (!next) return res.status(400).json({ error: 'status is required' });
 
-    const rows = await prisma.$queryRawUnsafe(
-      `
-        UPDATE public.incidents
-        SET status = $2,
-            follow_up_status = COALESCE($3, follow_up_status),
-            escalated_to = COALESCE($4, escalated_to),
-            updated_at = now()
-        WHERE id = $1::uuid
-        RETURNING id::text AS id, created_at, updated_at, created_by_email, incident_type, incident_date,
-                  incident_time, location, description, action_taken, status, severity,
-                  escalated_to, patient_id::text AS patient_id, patient_name, follow_up_status
-      `,
-      id,
-      next,
-      req.body?.followUpStatus || null,
-      req.body?.escalatedTo || null
-    );
+    const rows = await prisma.$transaction(async tx => {
+      const saved = await tx.$queryRawUnsafe(
+        `
+          UPDATE public.incidents
+          SET status = $2,
+              follow_up_status = COALESCE($3, follow_up_status),
+              escalated_to = COALESCE($4, escalated_to),
+              updated_at = now()
+          WHERE id = $1::uuid
+          RETURNING id::text AS id, created_at, updated_at, created_by_email, incident_type, incident_date,
+                    incident_time, location, description, action_taken, status, severity,
+                    escalated_to, patient_id::text AS patient_id, patient_name, follow_up_status
+        `,
+        id,
+        next,
+        req.body?.followUpStatus || null,
+        req.body?.escalatedTo || null
+      );
+      if(saved?.[0]) await recordActivity(tx,req.auth,{action:'Update Incident',target:saved[0].id,details:`Incident status: ${saved[0].status}.`});
+      return saved;
+    });
 
     if (!Array.isArray(rows) || !rows.length) return res.status(404).json({ error: 'Incident not found' });
     res.json(serialize(rows[0]));

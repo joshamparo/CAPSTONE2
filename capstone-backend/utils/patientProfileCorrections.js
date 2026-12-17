@@ -1,4 +1,5 @@
 const prisma = require('./prisma');
+const { recordActivity } = require('./activityAudit');
 const { resolveOwnedPatient } = require('./patientOwnership');
 const { sendError } = require('./httpErrors');
 const fields = ['first_name', 'last_name', 'contact_number', 'date_of_birth', 'gender'];
@@ -129,6 +130,7 @@ async function review(req,res){
         }
       }
       await tx.$executeRawUnsafe(`UPDATE public.patient_profile_corrections SET status=$2,review_note=$3,reviewed_by=$4,reviewed_at=now() WHERE id=$1::uuid`,request.id,decision,note||null,req.auth.email);
+      await recordActivity(tx,req.auth,{action:'Update Patient Profile Correction',target:request.id,details:`${decision === 'approved' ? 'Approved' : 'Rejected'} profile correction. Fields: ${Object.keys(request.proposed || {}).sort().join(', ')}.`});
     },{maxWait:5000,timeout:15000});
     res.json({ok:true});
   }catch(error){sendError(res,error,'Unable to review the correction request.');}
