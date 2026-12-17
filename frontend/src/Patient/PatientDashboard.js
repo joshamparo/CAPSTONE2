@@ -1,9 +1,12 @@
 ﻿import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { CalendarDays, ChevronLeft, ChevronRight, Clock3, LogOut, MapPin, RefreshCw, Smartphone, UserRound, Video, X } from 'lucide-react';
+import { CalendarDays, ChevronLeft, ChevronRight, Clock3, LogOut, MapPin, RefreshCw, Smartphone, UserRound, Video } from 'lucide-react';
 import { API_BASE, buildAuthHeaders, fetchJson, getCurrentUser } from '../utils/api';
 import { supabase } from '../lib/supabaseClient';
 import './PatientDashboard.css';
+import AppointmentDetails from './AppointmentDetails';
+import ClinicContact from './ClinicContact';
+import ProfileCorrections from './ProfileCorrections';
 
 const filters = [['all', 'All appointments'], ['pending', 'Pending'], ['confirmed', 'Confirmed'], ['completed', 'Completed'], ['cancelled', 'Cancelled']];
 const dateLabel = (value) => {
@@ -22,25 +25,6 @@ const statusLabel = (row) => {
   if (['rejected', 'declined', 'no-show', 'no show', 'expired', 'rescheduled', 'reschedule requested'].includes(raw)) return raw.replace(/\b\w/g, c => c.toUpperCase());
   return { pending: 'Pending approval', confirmed: 'Confirmed', completed: 'Completed', cancelled: 'Cancelled' }[row.category] || 'Pending approval';
 };
-
-function DetailDialog({ appointment, onClose }) {
-  const dialog = useRef(null);
-  useEffect(() => { dialog.current?.showModal(); }, []);
-  return <dialog ref={dialog} className="patient-dialog" aria-labelledby="appointment-detail-title" onClose={onClose}>
-    <div className="patient-panel-heading"><h2 id="appointment-detail-title">Appointment details</h2><button className="patient-icon-button" onClick={() => dialog.current.close()} aria-label="Close appointment details"><X size={20} /></button></div>
-    <span className={'patient-status patient-status--' + appointment.category}>{statusLabel(appointment)}</span>
-    <dl className="patient-details">
-      <div><dt>Service</dt><dd>{appointment.service}</dd></div>
-      <div><dt>Doctor</dt><dd>{appointment.doctor}</dd></div>
-      <div><dt>Date</dt><dd>{dateLabel(appointment.date)}</dd></div>
-      <div><dt>Time (Philippine time)</dt><dd>{timeLabel(appointment.time)}</dd></div>
-      <div><dt>Consultation</dt><dd>{appointment.mode === 'video' ? 'Video consultation' : 'At the hospital'}</dd></div>
-    </dl>
-    {appointment.suggestedDate && <p className="patient-note">Suggested schedule: {dateLabel(appointment.suggestedDate)}, {timeLabel(appointment.suggestedTime)}. Check the app for the latest instructions.</p>}
-    <p className="patient-muted">For booking changes{appointment.mode === 'video' ? ' or to join your consultation' : ''}, please use the Pascualinga app.</p>
-    <button className="patient-button patient-button--primary" onClick={() => dialog.current.close()}>Done</button>
-  </dialog>;
-}
 
 function SignOutDialog({ busy, error, onConfirm, onClose }) {
   const dialog = useRef(null);
@@ -75,7 +59,7 @@ export default function PatientDashboard() {
   const [signOutError, setSignOutError] = useState('');
   const [refresh, setRefresh] = useState(0);
   const user = getCurrentUser();
-  const request = useCallback((path) => fetchJson('/api/patient-portal/' + path, { apiBase: API_BASE, credentials: 'include', headers: buildAuthHeaders(getCurrentUser()) }), []);
+  const request = useCallback((path, options = {}) => fetchJson('/api/patient-portal/' + path, { ...options, body: options.body ? JSON.stringify(options.body) : undefined, apiBase: API_BASE, credentials: 'include', headers: { ...buildAuthHeaders(getCurrentUser()), 'Content-Type': 'application/json' } }), []);
   const handleError = useCallback((err, setMessage) => {
     if (err.status === 401 || err.data?.code === 'PATIENT_OTP_REQUIRED') {
       localStorage.removeItem('currentUser');
@@ -135,7 +119,7 @@ export default function PatientDashboard() {
     </div></header>
     <main className="patient-main">
       <div className="patient-welcome"><div><p className="patient-eyebrow">YOUR CARE, IN ONE PLACE</p><h1>Hello, {profile?.first_name || 'welcome back'}.</h1><p className="patient-muted">Keep track of your appointments with Pascualinga.</p></div><div className="patient-account"><UserRound size={20} /><span>{fullName}<small>Patient account</small></span></div></div>
-      <nav className="patient-nav" aria-label="Patient portal"><button aria-current={view === 'appointments' ? 'page' : undefined} onClick={() => setView('appointments')}><CalendarDays size={18} />My Appointments</button><button aria-current={view === 'profile' ? 'page' : undefined} onClick={() => setView('profile')}><UserRound size={18} />My Profile</button></nav>
+      <nav className="patient-nav" aria-label="Patient portal"><button aria-current={view === 'appointments' ? 'page' : undefined} onClick={() => setView('appointments')}><CalendarDays size={18} />My Appointments</button><button aria-current={view === 'profile' ? 'page' : undefined} onClick={() => setView('profile')}><UserRound size={18} />My Profile</button><button aria-current={view === 'contact' ? 'page' : undefined} onClick={() => setView('contact')}><MapPin size={18} />Contact</button></nav>
       {view === 'appointments' ? <section className="patient-panel" aria-labelledby="appointments-title">
         <div className="patient-panel-heading"><div><h2 id="appointments-title">My Appointments</h2><p className="patient-muted">Your requests and confirmed appointments. All times are in Philippine time.</p></div><button className="patient-button" disabled={loading} onClick={() => setRefresh(n => n + 1)}><RefreshCw size={16} />{loading ? 'Loading…' : 'Refresh'}</button></div>
         <div className="patient-filters" aria-label="Filter appointments">{filters.map(([key, label]) => <button key={key} aria-pressed={status === key} onClick={() => { setStatus(key); setPage(1); }}>{label}</button>)}</div>
@@ -149,15 +133,15 @@ export default function PatientDashboard() {
             <button className="patient-button" onClick={() => setSelected(appointment)} aria-label={'View details for ' + appointment.service + ' on ' + dateLabel(appointment.date)}>View details<ChevronRight size={15} /></button>
           </article>)}</div>}
         </div>
-      </section> : <section className="patient-panel patient-profile" aria-labelledby="profile-title">
-        <div className="patient-panel-heading"><div><h2 id="profile-title">My Profile</h2><p className="patient-muted">Your patient information on file.</p></div></div>
+      </section> : view === 'contact' ? <ClinicContact /> : <section className="patient-panel patient-profile" aria-labelledby="profile-title">
+        <div className="patient-panel-heading"><div><h2 id="profile-title">My Profile</h2><p className="patient-muted">Your patient information on file.</p></div><button className="patient-button" disabled={profileLoading} onClick={() => setRefresh(n => n + 1)}>Refresh profile</button></div>
         {profileLoading ? <p role="status">Loading your profile…</p> : profileError ? <div className="patient-error" role="alert">{profileError}<button className="patient-button" onClick={() => setRefresh(n => n + 1)}>Try again</button></div> : <dl className="patient-details"><div><dt>Full name</dt><dd>{fullName}</dd></div><div><dt>Email address</dt><dd>{profile?.email || user?.email || 'Not provided'}</dd></div><div><dt>Contact number</dt><dd>{profile?.contact_number || 'Not provided'}</dd></div><div><dt>Date of birth</dt><dd>{profile?.date_of_birth ? dateLabel(profile.date_of_birth) : 'Not provided'}</dd></div><div><dt>Gender</dt><dd>{profile?.gender || 'Not provided'}</dd></div></dl>}
-        <p className="patient-note">Need to correct your information? Please contact the clinic so your patient record stays accurate.</p>
+        {profile && !profileLoading && !profileError && <ProfileCorrections profile={profile} request={request} onError={handleError} />}
       </section>}
       <aside className="patient-app-note"><Smartphone size={23} /><div><strong>Book through the Pascualinga app</strong><p>Use the app to book or manage a consultation. You can follow its status here.</p></div></aside>
       <footer className="patient-footer">Pascualinga · Pascual General Hospital</footer>
     </main>
-    {selected && <DetailDialog appointment={selected} onClose={() => setSelected(null)} />}
+    {selected && <AppointmentDetails request={request} onError={handleError} appointment={selected} onClose={() => setSelected(null)} />}
     {confirmSignOut && <SignOutDialog busy={signingOut} error={signOutError} onConfirm={signOut} onClose={() => setConfirmSignOut(false)} />}
   </div>;
 }

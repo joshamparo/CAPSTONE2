@@ -1,3 +1,4 @@
+import ProfileCorrectionReview from './ProfileCorrectionReview';
 import React, { lazy, Suspense, useState, useEffect, useMemo, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { Settings, UserPlus, Users, ChevronLeft, ChevronRight, LogOut, ArrowLeft, QrCode, AlertCircle, User, Eye, EyeOff, Check, X, ClipboardList, Activity, FileText, MessageSquare, Calendar, ChevronDown, History, LayoutDashboard, Phone, MapPin, Trash2, Key, Save, Mail, Briefcase, Shield, Edit, Search, Megaphone, Clock, ListTodo, Plus, Pill, SlidersHorizontal, Eye as EyeIcon, Download, Upload, ShieldCheck, UserCog, Layers, Bell, ArrowRight, RefreshCw, IdCard, Stethoscope, Award, Menu, BarChart3 } from "lucide-react";
@@ -4063,6 +4064,7 @@ function AdminDashboard() {
   };
 
   const renderContent = () => {
+    if (view === 'profile-corrections') return <ProfileCorrectionReview />;
     // -1. DASHBOARD VIEW (Main)
     if (view === "dashboard") {
       const getHueFromString = (value) => {
@@ -8821,6 +8823,8 @@ function AdminDashboard() {
             {!isCollapsed && <span>Doctor Availability</span>}
           </button>
 
+          <button className={`nav-item ${view === 'profile-corrections' ? 'active' : ''}`} onClick={() => setView('profile-corrections')} aria-current={view === 'profile-corrections' ? 'page' : undefined} title="Patient profile corrections"><UserCog size={20} />{!isCollapsed && <span>Profile Corrections</span>}</button>
+
           <button 
             className={`nav-item ${view === "activity-logs" ? "active" : ""}`}
             onClick={() => setView("activity-logs")}
@@ -8857,6 +8861,7 @@ function AdminDashboard() {
                   {view === "staff-management" && "Staff Management"}
                   {view === "doctor-availability" && "Doctor Availability"}
                   {view === "incidents" && "Incident Reports"}
+                  {view === "profile-corrections" && "Profile Corrections"}
                   {view === "activity-logs" && "Activity Logs"}
                   {view === "reports" && "Reports & Analytics"}
                   {view === "system-settings" && "System Settings"}

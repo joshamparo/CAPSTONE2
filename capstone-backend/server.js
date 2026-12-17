@@ -308,6 +308,7 @@ const emailRoutes = require('./routes/email');
 app.use('/api/staff', staffRoutes);
 app.use('/api/patient-auth', patientAuthRoutes);
 app.use('/api/patient-portal', require('./routes/patientPortal'));
+app.use('/api/patient-corrections', require('./routes/patientCorrections'));
 app.use('/api/activity-logs', activityLogRoutes);
 app.use('/api/admin-log', adminLogRoutes);
 app.use('/api/patients', patientRoutes);
