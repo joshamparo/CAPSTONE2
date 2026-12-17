@@ -1,13 +1,15 @@
 # Doctor availability
 
-Weekly clinic hours are the only schedule source. Admin can select a doctor and
-onsite or teleconsult hours. Doctor Secretary manages their linked doctor's onsite
-hours. Days without active hours are unavailable; teleconsult capacity is one.
+Weekly clinic hours are the only schedule source. Admin selects a doctor and edits
+one schedule shared by onsite and online consultations. Doctor Secretary manages
+the same schedule for their linked doctor. Both consultation types consume the same
+slot capacity. The existing `onsite` database key stores these shared hours; booking
+records retain their actual consultation mode. Days without hours are unavailable.
 
 ## Safeguards
 
 - Strict day, time, duration, capacity and boolean validation. A full slot must fit.
-- Overlap prevention across both modes for the same doctor; different doctors may
+- Overlap prevention within the shared schedule; different doctors may
   use the same hours. Adjacent windows are allowed.
 - Per-doctor database locks serialize schedule saves. Original rule IDs prevent
   an old browser tab from overwriting a newer save.
@@ -41,8 +43,10 @@ configuration because their accounts are not in the doctors schedule table.
 
 Deploy only the reviewed production snapshots; the working branch contains separate
 shared-booking experiments. Apply the archive/guard migration, deploy the backend,
-then promote the matching frontend. No weekly hours are fabricated. Admin must
-configure real teleconsult hours before new doctor teleconsult bookings can be made.
+then promote the matching frontend. No weekly hours are fabricated. The corrective
+`manual_migration_unified_doctor_hours.sql` makes both consultation types use existing
+clinic hours; apply with `node scripts/apply-unified-doctor-hours.js`. Superseded
+per-mode rows are archived. There is no separate teleconsult setup.
 
 Validation for this change: syntax/JSX parsing and production build. Automated tests
 and a real patient payment or staff login walkthrough are not included.

@@ -29,7 +29,7 @@ async function readRules(doctorId, mode, db = prisma) {
   return db.$queryRaw(Prisma.sql`SELECT id::text AS id, day_of_week AS "dayOfWeek",
     to_char(start_time, 'HH24:MI') AS "startTime", to_char(end_time, 'HH24:MI') AS "endTime",
     slot_minutes AS "slotMinutes", max_per_slot AS "maxPerSlot", active, mode
-    FROM public.doctor_availability_rules WHERE doctor_id = ${doctorId}::uuid AND lower(mode) = ${mode}
+    FROM public.doctor_availability_rules WHERE doctor_id = ${doctorId}::uuid AND lower(mode) = 'onsite'
     ORDER BY day_of_week, start_time, id`);
 }
 async function enforceWeekly({ doctorId, dateKey, mode = 'onsite', requestedMin }) {
@@ -41,26 +41,26 @@ async function enforceWeekly({ doctorId, dateKey, mode = 'onsite', requestedMin 
 async function saveRules({ doctorId, mode, input, expectedIds, actor }) {
   if (!['onsite', 'teleconsult'].includes(mode)) throw fail('Invalid consultation mode.');
   const rules = normalizeRules(input);
-  if (mode === 'teleconsult' && rules.some(r => r.maxPerSlot !== 1)) throw fail('Teleconsult slots support one patient per slot.');
+  // Keep the existing onsite storage key for one schedule shared by both modes.
+  mode = 'onsite';
   if (!Array.isArray(expectedIds)) throw fail('Refresh the schedule before saving.', 409);
   return prisma.$transaction(async tx => {
     await tx.$queryRaw(Prisma.sql`SELECT true AS locked FROM pg_advisory_xact_lock(hashtextextended(${doctorId}, 0))`);
     const before = await readRules(doctorId, mode, tx);
     if (JSON.stringify(before.map(r => r.id).sort()) !== JSON.stringify(expectedIds.map(String).sort()))
       throw fail('This schedule was changed by someone else. Refresh before saving.', 409);
-    const other = await readRules(doctorId, mode === 'onsite' ? 'teleconsult' : 'onsite', tx);
-    const active = [...rules, ...other].filter(r => r.active !== false);
+    const active = rules.filter(r => r.active !== false);
     for (let i = 0; i < active.length; i++) for (let j = i + 1; j < active.length; j++) {
       const a = active[i], b = active[j];
       if (Number(a.dayOfWeek) === Number(b.dayOfWeek) && minutes(a.startTime) < minutes(b.endTime) && minutes(b.startTime) < minutes(a.endTime))
-        throw fail('Weekly hours overlap for this doctor. Check both onsite and teleconsult schedules.', 409);
+        throw fail('Weekly hours overlap for this doctor. Adjust the shared clinic hours.', 409);
     }
     const bookings = await tx.$queryRaw(Prisma.sql`WITH occupied AS (
       SELECT appointment_date AS date, appointment_time AS time
       FROM public.appointments a JOIN public.doctors d ON d.id = ${doctorId}::uuid
       WHERE (a.doctor_uuid = d.id OR (a.doctor_uuid IS NULL AND
         lower(regexp_replace(trim(a.doctor_id), '^dr[.]?[ ]*', '', 'i')) = lower(trim(d.first_name || ' ' || d.last_name))))
-      AND lower(coalesce(a.consultation_mode, 'onsite')) = ${mode}
+      AND lower(coalesce(a.consultation_mode, 'onsite')) IN ('onsite', 'teleconsult', 'online', 'video')
       AND lower(coalesce(a.status, 'pending')) !~ 'cancel|reject|no.?show|complete'
       UNION ALL
       SELECT requested_date, requested_time FROM public.appointment_approval_requests r
@@ -68,11 +68,10 @@ async function saveRules({ doctorId, mode, input, expectedIds, actor }) {
       WHERE (r.doctor_id = d.id OR (r.doctor_id IS NULL AND
         lower(regexp_replace(trim(r.doctor_name), '^dr[.]?[ ]*', '', 'i')) = lower(trim(d.first_name || ' ' || d.last_name))))
       AND r.appointment_id IS NULL AND lower(coalesce(r.status, 'pending')) !~ 'cancel|reject|complete'
-      AND (CASE WHEN r.booking_ref IS NOT NULL OR lower(coalesce(r.nurse_name, '')) = 'online consultation'
-        THEN 'teleconsult' ELSE lower(coalesce(r.consultation_mode, 'onsite')) END) = ${mode}
+      AND lower(coalesce(r.consultation_mode, 'onsite')) IN ('onsite', 'teleconsult', 'online', 'video')
       UNION ALL
       SELECT slot_date, slot_time FROM public.video_booking_holds
-      WHERE doctor_id = ${doctorId}::uuid AND ${mode} = 'teleconsult'
+      WHERE doctor_id = ${doctorId}::uuid
       AND upper(status) IN ('HOLD', 'CHECKOUT_CREATED', 'PAYMENT_PENDING') AND expires_at > now()
     ) SELECT date::text, to_char(time, 'HH24:MI') AS time, count(*)::int AS count
     FROM occupied WHERE date >= (now() AT TIME ZONE 'Asia/Manila')::date GROUP BY date, time`);
@@ -88,7 +87,7 @@ async function saveRules({ doctorId, mode, input, expectedIds, actor }) {
       (doctor_id, mode, day_of_week, start_time, end_time, slot_minutes, max_per_slot, active)
       VALUES (${doctorId}::uuid, ${mode}, ${r.dayOfWeek}, ${r.startTime}::time, ${r.endTime}::time, ${r.slotMinutes}, ${r.maxPerSlot}, ${r.active})`);
     await tx.activity_logs.create({ data: { actor_name: actor.email, role: actor.role,
-      action: 'Update Doctor Availability', target: doctorId, details: JSON.stringify({ mode, before, after: rules }) } });
+      action: 'Update Doctor Availability', target: doctorId, details: JSON.stringify({ schedule: 'shared', consultationModes: ['onsite', 'teleconsult'], before, after: rules }) } });
     return { ok: true };
   }, { timeout: 15000 });
 }
@@ -98,18 +97,17 @@ async function listBookings({ doctorId, mode, from, to, excludeAppointmentId = n
     FROM public.appointments a JOIN public.doctors d ON d.id = ${doctorId}::uuid
     WHERE (a.doctor_uuid = d.id OR (a.doctor_uuid IS NULL AND
       lower(regexp_replace(trim(a.doctor_id), '^dr[.]?[ ]*', '', 'i')) = lower(trim(d.first_name || ' ' || d.last_name))))
-      AND lower(coalesce(a.consultation_mode, 'onsite')) = ${mode}
+      AND lower(coalesce(a.consultation_mode, 'onsite')) IN ('onsite', 'teleconsult', 'online', 'video')
       AND (${excludeAppointmentId}::bigint IS NULL OR a.id <> ${excludeAppointmentId}::bigint)
     UNION ALL
     SELECT r.requested_date, r.requested_time, r.status
     FROM public.appointment_approval_requests r JOIN public.doctors d ON d.id = ${doctorId}::uuid
     WHERE r.appointment_id IS NULL AND (r.doctor_id = d.id OR (r.doctor_id IS NULL AND
       lower(regexp_replace(trim(r.doctor_name), '^dr[.]?[ ]*', '', 'i')) = lower(trim(d.first_name || ' ' || d.last_name))))
-      AND (CASE WHEN r.booking_ref IS NOT NULL OR lower(coalesce(r.nurse_name, '')) = 'online consultation'
-      THEN 'teleconsult' ELSE lower(coalesce(r.consultation_mode, 'onsite')) END) = ${mode}
+      AND lower(coalesce(r.consultation_mode, 'onsite')) IN ('onsite', 'teleconsult', 'online', 'video')
     UNION ALL
     SELECT slot_date, slot_time, status FROM public.video_booking_holds WHERE doctor_id = ${doctorId}::uuid
-      AND ${mode} = 'teleconsult' AND upper(status) IN ('HOLD', 'CHECKOUT_CREATED', 'PAYMENT_PENDING') AND expires_at > now()
+       AND upper(status) IN ('HOLD', 'CHECKOUT_CREATED', 'PAYMENT_PENDING') AND expires_at > now()
   ) SELECT * FROM occupied WHERE appointment_date BETWEEN ${from}::date AND ${to}::date
     AND lower(coalesce(status, 'pending')) !~ 'cancel|reject|no.?show|complete'`);
 }

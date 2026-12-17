@@ -335,6 +335,22 @@ async function resolveVideoProviderById(providerId) {
 }
 
 async function getBookedTimesForDoctor(doctorName, dateStr) {
+  const sharedDoctorId = await resolveDoctorUuidFromDoctorName(doctorName);
+  if (sharedDoctorId && await prisma.doctors.findUnique({ where: { id: sharedDoctorId }, select: { id: true } })) {
+    const { readRules, listBookings, matchingRule } = require('../utils/weeklyDoctorSchedule');
+    const [rules, bookings] = await Promise.all([
+      readRules(sharedDoctorId, 'onsite'),
+      listBookings({ doctorId: sharedDoctorId, from: dateStr, to: dateStr })
+    ]);
+    const counts = new Map();
+    for (const b of bookings) {
+      if (!b.appointment_time) continue;
+      const time = new Date(b.appointment_time).toISOString().slice(11, 16);
+      counts.set(time, (counts.get(time) || 0) + 1);
+    }
+    const dow = new Date(dateStr + 'T00:00:00Z').getUTCDay();
+    return new Set([...counts].filter(([time, count]) => count >= Number(matchingRule(rules, dow, time)?.maxPerSlot || 1)).map(([time]) => time));
+  }
   const day = parseDateOnly(dateStr);
   if (!day) return new Set();
   const rows = await prisma.$queryRaw(
@@ -357,6 +373,9 @@ async function getBookedTimesForDoctor(doctorName, dateStr) {
 }
 
 async function getHeldTimesForDoctor(doctorName, dateStr) {
+  // Doctor holds are already included in the combined capacity calculation above.
+  const sharedDoctorId = await resolveDoctorUuidFromDoctorName(doctorName);
+  if (sharedDoctorId && await prisma.doctors.findUnique({ where: { id: sharedDoctorId }, select: { id: true } })) return new Set();
   const day = parseDateOnly(dateStr);
   if (!day) return new Set();
   const rows = await prisma.$queryRaw(
@@ -471,7 +490,11 @@ router.get('/availability', requireRole(['patient']), async (req, res) => {
     if (provider?.providerType === 'physical_therapist') return res.status(404).json({ message: 'Use provider slot availability.' });
     const { readRules, listBookings, matchingRule } = require('../utils/weeklyDoctorSchedule');
     const [rules, bookings] = await Promise.all([readRules(doctorId, 'teleconsult'), listBookings({ doctorId, mode: 'teleconsult', from, to })]);
-    const occupied = new Set(bookings.filter(b => b.appointment_time).map(b => new Date(b.appointment_date).toISOString().slice(0, 10) + 'T' + new Date(b.appointment_time).toISOString().slice(11, 16)));
+    const occupied = new Map();
+    for (const b of bookings.filter(b => b.appointment_time)) {
+      const key = new Date(b.appointment_date).toISOString().slice(0, 10) + 'T' + new Date(b.appointment_time).toISOString().slice(11, 16);
+      occupied.set(key, (occupied.get(key) || 0) + 1);
+    }
     const nowLocal = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 16);
     const dates = [];
     for (let n = 0; n <= count; n++) {
@@ -479,7 +502,7 @@ router.get('/availability', requireRole(['patient']), async (req, res) => {
       const day = new Date(date + 'T00:00:00Z').getUTCDay();
       for (let m = 0; m < 1440; m++) {
         const t = timeStrFromMinutes(m);
-        if (date + 'T' + t > nowLocal && matchingRule(rules, day, t) && !occupied.has(date + 'T' + t)) { dates.push(date); break; }
+        if (date + 'T' + t > nowLocal && matchingRule(rules, day, t) && (occupied.get(date + 'T' + t) || 0) < matchingRule(rules, day, t).maxPerSlot) { dates.push(date); break; }
       }
     }
     res.json({ dates });

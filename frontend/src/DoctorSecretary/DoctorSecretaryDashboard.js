@@ -2078,7 +2078,7 @@ export default function DoctorSecretaryDashboard() {
               <div className="sec-records-toolbar">
                 <div className="sec-records-left">
                   <div className="sec-toolbar-title">Doctor Availability</div>
-                  <div className="sec-toolbar-sub">This controls which dates/times patients can book for onsite appointments.</div>
+                  <div className="sec-toolbar-sub">One weekly schedule for onsite and online consultations, with shared slot capacity.</div>
                 </div>
                 <div className="sec-records-right">
                   <button className="sec-btn ghost" type="button" onClick={() => refreshAvailability({ silent: false })} disabled={availabilityLoading}>
@@ -2091,7 +2091,7 @@ export default function DoctorSecretaryDashboard() {
 
               <div className="sec-sales-panel" style={{ marginBottom: 16 }}>
                 <div className="sec-sales-head">
-                  <div><div className="sec-sales-title">Weekly Clinic Hours</div><div className="sec-sales-sub">Recurring onsite hours for your linked doctor. Days without hours are unavailable. Schedule changes must preserve existing appointments.</div></div>
+                  <div><div className="sec-sales-title">Weekly Clinic Hours</div><div className="sec-sales-sub">Shared onsite and online hours for your linked doctor. Days without hours are unavailable. Schedule changes must preserve existing appointments.</div></div>
                   <button type="button" className="sec-btn primary" onClick={saveAvailabilityRules} disabled={availabilitySaving || availabilityLoading || !availabilityOriginalIds.current || !linkedDoctorId}><Save size={16} /> {availabilitySaving ? 'Saving Schedule…' : 'Save Schedule'}</button>
                 </div>
                 <div className="sec-form-grid" style={{ marginTop: 12 }}>

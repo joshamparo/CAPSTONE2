@@ -425,7 +425,7 @@ function AdminDashboard() {
   const [doctorAvailDoctorsLoading, setDoctorAvailDoctorsLoading] = useState(false);
   const [doctorAvailDoctorId, setDoctorAvailDoctorId] = useState('');
   const [doctorAvailDoctorName, setDoctorAvailDoctorName] = useState('');
-  const [doctorAvailMode, setDoctorAvailMode] = useState('onsite');
+  const doctorAvailMode = 'onsite'; // Shared schedule for onsite and online consultations.
   const [doctorAvailRules, setDoctorAvailRules] = useState([]);
   const doctorAvailOriginalIds = useRef({});
   const [doctorAvailExceptions, setDoctorAvailExceptions] = useState([]);
@@ -504,7 +504,7 @@ function AdminDashboard() {
       const storedDoctorId = String(localStorage.getItem(ADMIN_DOCTOR_AVAIL_STORAGE.doctorId) || '').trim();
       const storedDoctorName = String(localStorage.getItem(ADMIN_DOCTOR_AVAIL_STORAGE.doctorName) || '').trim();
 
-      if (storedMode) setDoctorAvailMode(storedMode);
+      // Ignore the old per-mode selection; both modes now share these hours.
       if (storedSpec) setDoctorAvailSpecialization(storedSpec);
       if (storedQuery) setDoctorAvailQuery(storedQuery);
       if (storedDoctorId) setDoctorAvailDoctorId(storedDoctorId);
@@ -5495,20 +5495,12 @@ function AdminDashboard() {
               <div>
                 <div style={{ fontWeight: 1000, fontSize: 18, color: '#0f172a' }}>Manage Doctor Availability</div>
                 <div style={{ marginTop: 4, color: '#64748b', fontSize: 13 }}>
-                  Set recurring clinic hours for each doctor. Patients can book only within saved weekly schedules.
+                  Set one weekly schedule for onsite and online consultations. Both use the same available slots and patient capacity.
                 </div>
               </div>
               <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-                <select
-                  className="white-input"
-                  value={doctorAvailMode}
-                  onChange={(e) => { setDoctorAvailLoadedForDoctorId(''); setDoctorAvailMode(e.target.value); }}
-                  disabled={doctorAvailSaving}
-                  style={{ width: 180 }}
-                >
-                  <option value="onsite">Onsite</option>
-                  <option value="teleconsult">Teleconsult</option>
-                </select>
+<span style={{ color: '#64748b', fontSize: 13 }}>Onsite &amp; online consultations</span>
+
                 <button
                   type="button"
                   className="btn-orange-sm"

@@ -297,7 +297,7 @@ async function loadRules({ doctorId, mode }) {
         active
       FROM public.doctor_availability_rules
       WHERE doctor_id = ${String(doctorId)}::uuid
-        AND lower(mode) = ${String(mode || 'onsite').toLowerCase()}
+        AND lower(mode) = 'onsite'
         AND active = true
       ORDER BY day_of_week ASC, start_time ASC
     `
@@ -881,7 +881,7 @@ router.get('/doctors/:doctorId/availability/rules', requireRole(['doctor_secreta
           active
         FROM public.doctor_availability_rules
         WHERE doctor_id = ${String(doctorId)}::uuid
-          AND lower(mode) = ${mode}
+          AND lower(mode) = 'onsite'
         ORDER BY day_of_week ASC, start_time ASC
       `
     );

@@ -1747,14 +1747,7 @@ router.post('/', async (req, res) => {
 
             const slotMaxPerSlot = Number(enforceRes.rule.maxPerSlot);
 
-            const sameSlot = await prisma.appointments.findMany({
-                where: {
-                    doctor_uuid: doctorUuid,
-                    consultation_mode: 'onsite',
-                    appointment_date: requestedDate
-                },
-                select: { appointment_time: true, status: true }
-            }).catch(() => []);
+            const sameSlot = await require('../utils/weeklyDoctorSchedule').listBookings({ doctorId: doctorUuid, from: dateKey, to: dateKey });
             const count = (Array.isArray(sameSlot) ? sameSlot : []).filter((a) => {
                 const st = String(a.status || '').trim().toLowerCase();
                 if (st.includes('cancel') || st.includes('reject') || st.includes('no show') || st.includes('no-show')) return false;
@@ -2133,14 +2126,7 @@ router.patch('/:id', requireRole(['admin', 'nurse', 'doctor', 'doctor_secretary'
                         ? Math.max(1, Math.min(20, Math.trunc(Number(enforceRes.rule.maxPerSlot))))
                         : 1;
 
-                    const sameSlot = await prisma.appointments.findMany({
-                        where: {
-                            doctor_uuid: doctorUuid,
-                            consultation_mode: 'onsite',
-                            appointment_date: requestedDate
-                        },
-                        select: { id: true, appointment_time: true, status: true }
-                    }).catch(() => []);
+                    const sameSlot = await require('../utils/weeklyDoctorSchedule').listBookings({ doctorId: doctorUuid, from: dateKey, to: dateKey, excludeAppointmentId: existing.id });
                     const count = (Array.isArray(sameSlot) ? sameSlot : []).filter((a) => {
                         if (String(a.id) === String(existing.id)) return false;
                         const st = String(a.status || '').trim().toLowerCase();
