@@ -58,7 +58,7 @@ async function requestCode(req, res) {
     const challengeId = crypto.randomUUID();
     const code = String(crypto.randomInt(100000, 1000000));
     const codeHash = digest(challengeId, code);
-    const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+    const expiresAt = new Date(Date.now() + 60 * 1000);
     const resendAt = new Date(Date.now() + 60 * 1000);
     await prisma.$transaction(async tx => {
       await tx.$queryRawUnsafe('SELECT true AS locked FROM pg_advisory_xact_lock(hashtext($1))', `patient-web:${authUserId}`);
@@ -83,7 +83,7 @@ async function requestCode(req, res) {
     try {
       const expiry = expiresAt.toLocaleTimeString('en-PH', { timeZone: 'Asia/Manila', hour: 'numeric', minute: '2-digit' }) + ' Philippine time';
       await sendEmail({ to: email, subject: 'Your Pascualinga patient sign-in code',
-        text: `Your patient web sign-in code is ${code}. Valid for 5 minutes. Never share this code.`,
+        text: `Your patient web sign-in code is ${code}. Valid for 1 minute. Never share this code.`,
         html: otpEmail({ otp: code, expiresAt: expiry }), templateId: process.env.EMAILJS_TEMPLATE_ID || 'template_x8k19wl',
         templateParams: { otp_code: code, otp: code, code, passcode: code, time: expiry, expiration_time: expiry, from_name: 'Pascualinga Hospital' } });
     } catch (_) {

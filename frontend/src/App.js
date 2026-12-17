@@ -164,8 +164,8 @@ function AppShell() {
   const navigate = useNavigate();
   const location = useLocation();
   const pathname = location.pathname || '/';
-  const hideAssistant = ['/login', '/otp', '/recovery', '/reset-password'].includes(pathname);
-  const isAuthRoute = ['/', '/login', '/otp', '/recovery', '/reset-password'].includes(pathname);
+  const hideAssistant = ['/login', '/otp', '/patient-verify', '/recovery', '/reset-password'].includes(pathname);
+  const isAuthRoute = ['/', '/login', '/otp', '/patient-verify', '/recovery', '/reset-password'].includes(pathname);
 
   useEffect(() => {
     // Run RESTORE path AFTER first paint so initial mount isn't blocked by storage/navigate work.
