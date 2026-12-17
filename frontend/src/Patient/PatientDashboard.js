@@ -1,5 +1,5 @@
 ﻿import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { CalendarDays, ChevronLeft, ChevronRight, Clock3, LogOut, MapPin, RefreshCw, Smartphone, UserRound, Video } from 'lucide-react';
 import { API_BASE, buildAuthHeaders, fetchJson, getCurrentUser } from '../utils/api';
 import { supabase } from '../lib/supabaseClient';
@@ -43,7 +43,12 @@ function SignOutDialog({ busy, error, onConfirm, onClose }) {
 
 export default function PatientDashboard() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [view, setView] = useState('appointments');
+  useEffect(() => {
+    const section = new URLSearchParams(location.search).get('section');
+    if (['appointments', 'profile', 'contact'].includes(section)) setView(section);
+  }, [location.search, location.key]);
   const [profile, setProfile] = useState(null);
   const [profileError, setProfileError] = useState('');
   const [profileLoading, setProfileLoading] = useState(true);

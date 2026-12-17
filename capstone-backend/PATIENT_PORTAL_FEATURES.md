@@ -30,3 +30,11 @@ Run from the backend with the production database environment supplied securely.
 The trigger migration must be applied explicitly: the general schema bootstrap intentionally skips SQL containing INSERT statements, including trigger function bodies. Do not weaken that global safeguard.
 
 Then deploy the backend and frontend. Keep the two trigger definitions when moving these features to another environment.
+
+## Patient assistant
+
+The patient page uses `PatientAssistant.js` and `POST /api/patient-portal/assistant/chat`, behind the same verified app login, OTP web session, trusted-origin check, and rate limit. It does not use the generic public/staff assistant's prices, triage suggestions, managed knowledge, or generative model.
+
+`utils/patientAssistant.js` contains English/Tagalog portal guidance for appointments, status labels, history, correction requests, slips, OTP, sign-out, and published clinic contact details. It explains workflows without reading records or performing booking/profile changes. Unknown topics, current fees, clinic availability, and medical questions receive explicit limitations and a contact option. Keyword matching can miss a question or return overly broad guidance; it is not a guarantee of understanding every question.
+
+The client sends only the latest question. This endpoint does not store question text or send it to an AI provider. Conversation state stays in page memory, is bounded, and clears on route changes, sign-out, or account-storage changes. Action identifiers map to a fixed client-side list of patient sections; response text cannot create arbitrary links or execute actions.

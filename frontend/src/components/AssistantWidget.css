@@ -591,6 +591,9 @@ body:has(.sidebar.collapsed, .pharm-sidebar.collapsed, .doc-sidebar.collapsed, .
   font-size: 0.7rem;
 }
 
+.patient-assistant-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+.patient-assistant-error { margin: 0 0 8px; color: #9f1239; font-size: 12px; line-height: 1.5; }
+
 .assistant-widget-feedback button {
   display: inline-flex;
   align-items: center;

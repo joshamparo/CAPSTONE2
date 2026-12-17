@@ -14,6 +14,7 @@ router.use(security.requireAppSession);
 router.post('/otp/request', createRateLimiter({ max: 10 }), security.requestCode);
 router.post('/otp/verify', createRateLimiter({ max: 30 }), security.verifyCode);
 router.use(security.requireVerifiedWebSession);
+router.post('/assistant/chat', createRateLimiter({ max: 30, key: req => req.auth.authUserId }), require('../utils/patientAssistant').chat);
 
 router.get('/profile', async (req, res) => {
   try {

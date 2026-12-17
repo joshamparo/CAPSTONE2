@@ -3,6 +3,7 @@ import { Bot, MessageCircleMore } from 'lucide-react';
 import './AssistantWidgetLauncher.css';
 
 const AssistantWidget = lazy(() => import('./AssistantWidget'));
+const PatientAssistant = lazy(() => import('../Patient/PatientAssistant'));
 
 function getPageClass(pathname) {
   const currentPath = String(pathname || '').trim();
@@ -45,7 +46,7 @@ export default function AssistantWidgetLauncher({ pathname = '/' }) {
 
   return (
     <Suspense fallback={<AssistantLauncher pageClass={pageClass} onOpen={() => {}} loading />}>
-      <AssistantWidget pathname={pathname} initialOpen />
+      {/^\/patient(?:\/|$)/.test(pathname) ? <PatientAssistant pathname={pathname} initialOpen /> : <AssistantWidget pathname={pathname} initialOpen />}
     </Suspense>
   );
 }
