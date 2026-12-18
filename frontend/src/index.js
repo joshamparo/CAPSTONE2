@@ -1,3 +1,4 @@
+import { isChunkLoadError, recoverChunkLoadError } from './utils/chunkRecovery';
 import React, { Component } from 'react';
 import ReactDOM from 'react-dom/client';
 import './index.css';
@@ -53,6 +54,7 @@ class RootErrorBoundary extends Component {
   }
 
   componentDidCatch(error, info) {
+    if (recoverChunkLoadError(error)) return;
     try {
       // eslint-disable-next-line no-console
       console.error('[RootErrorBoundary] caught a root render error', error, info);
@@ -65,6 +67,7 @@ class RootErrorBoundary extends Component {
   }
 
   handleReset() {
+    if (isChunkLoadError(this.state.error)) { window.location.reload(); return; }
     try {
       if (window.__PASCUALINGA_RECOVERY__ && typeof window.__PASCUALINGA_RECOVERY__.hardReset === 'function') {
         window.__PASCUALINGA_RECOVERY__.hardReset();
@@ -102,7 +105,7 @@ class RootErrorBoundary extends Component {
               </div>
             </div>
             <p style={{ margin: '6px 0 18px', color: '#64748b', fontSize: '.88rem' }}>
-              This is usually fixed by clearing the current cached session and starting fresh. We caught the issue below.
+              {isChunkLoadError(this.state.error) ? 'Part of this page could not load. Reload to get the latest version without clearing your saved sign-in.' : 'Try reloading the page first. We caught the issue below.'}
             </p>
             <div style={{
               background: '#fff1f2', border: '1px solid #fecdd3', borderRadius: 12,
@@ -121,7 +124,7 @@ class RootErrorBoundary extends Component {
                 cursor: 'pointer', fontWeight: 600, fontSize: '.88rem', border: 'none',
                 background: 'linear-gradient(135deg,#ea580c,#c2410c)', color: '#fff',
                 boxShadow: '0 10px 24px rgba(234,88,12,.22)'
-              }}>🔄 Reset session &amp; go home</button>
+              }}>🔄 {isChunkLoadError(this.state.error) ? 'Reload latest version' : 'Reset session & go home'}</button>
               <button onClick={() => { try { window.location.href = '/'; } catch (_) {} }} style={{
                 display: 'inline-flex', alignItems: 'center', gap: 8, padding: '10px 16px', borderRadius: 10,
                 cursor: 'pointer', fontWeight: 600, fontSize: '.88rem',

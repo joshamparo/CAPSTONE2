@@ -1,3 +1,4 @@
+import { isChunkLoadError, recoverChunkLoadError } from './utils/chunkRecovery';
 import React, { Component, lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AlertTriangle, ServerCrash, X, Clock, RefreshCw, Home as HomeIcon } from 'lucide-react';
@@ -38,6 +39,7 @@ class AppErrorBoundary extends Component {
   }
 
   componentDidCatch(error, info) {
+    if (recoverChunkLoadError(error)) return;
     try {
       // eslint-disable-next-line no-console
       console.error('[AppErrorBoundary] caught:', error, info);
@@ -46,6 +48,7 @@ class AppErrorBoundary extends Component {
   }
 
   handleReset() {
+    if (isChunkLoadError(this.state.errorMessage)) { this.handleReload(); return; }
     try { window.sessionStorage.clear(); } catch (_) {}
     try { window.localStorage.removeItem('currentUser'); } catch (_) {}
     this.setState({ hasError: false, errorMessage: '', errorInfo: '' });
@@ -58,6 +61,7 @@ class AppErrorBoundary extends Component {
 
   render() {
     if (this.state.hasError) {
+      const chunkError = isChunkLoadError(this.state.errorMessage);
       const msg = String(this.state.errorMessage || 'Something went wrong while loading this page.').slice(0, 260);
       return (
         <div style={{
@@ -83,8 +87,7 @@ class AppErrorBoundary extends Component {
               </div>
             </div>
             <p style={{ margin: '8px 0 14px', fontSize: '.92rem', color: '#334155', lineHeight: 1.6 }}>
-              The page hit a temporary issue and stopped rendering. This usually fixes itself after a quick reset.
-              Try the actions below in order.
+              {chunkError ? 'Part of this page could not load after an update or connection interruption. Reload the latest version; your saved sign-in will not be cleared.' : 'The page hit a temporary issue and stopped rendering. Try reloading the page first.'}
             </p>
             <div style={{
               background: '#fff7ed', border: '1px solid #fed7aa', borderRadius: 12,
@@ -104,7 +107,7 @@ class AppErrorBoundary extends Component {
                   background: 'linear-gradient(135deg,#ea580c,#c2410c)', color: '#fff',
                   fontWeight: 600, fontSize: '.9rem', boxShadow: '0 10px 24px rgba(234,88,12,.22)'
                 }}>
-                <RefreshCw size={14} /> Reset session
+                <RefreshCw size={14} /> {chunkError ? 'Reload latest version' : 'Reset session'}
               </button>
               <a href="/" style={{
                 display: 'inline-flex', alignItems: 'center', gap: 8,
@@ -124,7 +127,7 @@ class AppErrorBoundary extends Component {
               </button>
             </div>
             <div style={{ marginTop: 18, fontSize: '.78rem', color: '#64748b' }}>
-              If this keeps happening, please clear your browser storage and try logging in again.
+              {chunkError ? 'If reloading does not help, check your connection and try again shortly.' : 'If this keeps happening, please clear your browser storage and try logging in again.'}
             </div>
           </div>
         </div>
