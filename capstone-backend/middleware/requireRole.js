@@ -60,7 +60,19 @@ function requireRole(allowedRoles = []) {
     if (req.method === 'OPTIONS') return next();
     const authHeader = String(req.headers.authorization || '').trim();
     const match = authHeader.match(/^Bearer\s+(.+)$/i);
-    let session = match ? verifySessionToken(match[1]) : null;
+    const legacy = Boolean(match && match[1].startsWith('lp.'));
+    let session = null;
+    if (legacy) {
+      // This credential is never valid for staff or general app API routes.
+      if (!normalizedAllowed.includes('patient') || !String(req.originalUrl || '').startsWith('/api/patient-portal/'))
+        return res.status(401).json({ message: 'Patient portal authentication required.' });
+      try { session = await require('../utils/legacyPatientSession').verify(match[1]); }
+      catch (_) { return res.status(503).json({ message: 'Unable to verify your session right now.' }); }
+      if (!session) return res.status(401).json({ message: 'Please sign in again.' });
+      const otpRoute = ['/otp/request', '/otp/verify'].includes(req.path);
+      if (!session.verified && !otpRoute) return res.status(403).json({ code: 'PATIENT_OTP_REQUIRED', message: 'Please verify your email first.' });
+      req.legacyPatientSession = session;
+    } else session = match ? verifySessionToken(match[1]) : null;
     if (!session && match && normalizedAllowed.includes('patient')) {
       try {
         session = await verifySupabasePatientSession(match[1], { prisma });

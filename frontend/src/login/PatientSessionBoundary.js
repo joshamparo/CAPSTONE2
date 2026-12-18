@@ -35,6 +35,20 @@ export default function PatientSessionBoundary({ children }) {
         } else setState('error');
       });
     };
+    let legacyUser;
+    try { legacyUser = JSON.parse(localStorage.getItem('currentUser') || 'null'); } catch (_) {}
+    if (legacyUser?.authProvider === 'legacy-patient') {
+      fetchJson('/api/patient-portal/profile', { apiBase: API_BASE, credentials: 'include',
+        headers: { Authorization: 'Bearer ' + legacyUser.sessionToken } }).then(() => {
+        if (active) setState('ready');
+      }).catch(error => {
+        if (!active) return;
+        if ([401, 403].includes(error.status)) {
+          localStorage.removeItem('currentUser'); setState('signed-out');
+        } else setState('error');
+      });
+      return () => { active = false; };
+    }
     if (!supabase) { setState('signed-out'); return undefined; }
     const { data } = supabase.auth.onAuthStateChange((_event, session) => {
       authEvent = true;

@@ -23,6 +23,9 @@ export default function PatientOtpPage() {
   const remaining = Math.max(0, Math.ceil((new Date(challenge?.expiresAt).getTime() - now) / 1000) || 0);
   const resendWait = Math.max(0, Math.ceil((new Date(challenge?.resendAt).getTime() - now) / 1000) || 0);
   const session = async () => {
+    if (challenge.authProvider === 'legacy-patient' && challenge.loginToken) {
+      return { access_token: challenge.loginToken, user: { id: challenge.authUserId } };
+    }
     const { data, error: sessionError } = await supabase.auth.getSession();
     if (sessionError || !data.session || data.session.user.id !== challenge.authUserId) {
       sessionStorage.removeItem('patientOtpChallenge');
@@ -43,10 +46,11 @@ export default function PatientOtpPage() {
       const current = await session();
       const verified = verification || await call('otp/verify', current.access_token, { challengeId: challenge.challengeId, code: enteredCode });
       setVerification(verified);
-      const profile = await fetchJson('/api/patient-portal/profile', { apiBase: API_BASE, credentials: 'include', headers: { Authorization: `Bearer ${current.access_token}` } });
+      const portalToken = verified.sessionToken || current.access_token;
+      const profile = await fetchJson('/api/patient-portal/profile', { apiBase: API_BASE, credentials: 'include', headers: { Authorization: `Bearer ${portalToken}` } });
       localStorage.setItem('currentUser', JSON.stringify({ id: verified.patientId, patientId: verified.patientId,
-        authUserId: current.user.id, authProvider: 'supabase', role: 'patient', email: verified.email,
-        name: `${profile.first_name || ''} ${profile.last_name || ''}`.trim(), sessionToken: current.access_token }));
+        authUserId: current.user.id, authProvider: challenge.authProvider || 'supabase', role: 'patient', email: verified.email,
+        name: `${profile.first_name || ''} ${profile.last_name || ''}`.trim(), sessionToken: portalToken }));
       sessionStorage.removeItem('patientOtpChallenge');
       navigate('/patient', { replace: true });
     } catch (err) {
@@ -60,7 +64,7 @@ export default function PatientOtpPage() {
     setBusy('resend'); setError(''); setNotice('');
     try {
       const current = await session();
-      const next = { ...await call('otp/request', current.access_token), authUserId: current.user.id };
+      const next = { ...challenge, ...await call('otp/request', current.access_token), authUserId: current.user.id };
       sessionStorage.setItem('patientOtpChallenge', JSON.stringify(next)); setChallenge(next); setCode(new Array(6).fill('')); inputRefs.current[0]?.focus(); setVerification(null); setNow(Date.now());
       setNotice('A new code has been sent. Use the latest email.');
     } catch (err) { setError(err.message || 'Unable to send a new code. Please try again.'); }
@@ -76,7 +80,7 @@ export default function PatientOtpPage() {
     if (digits) inputRefs.current[Math.min(5, index + digits.length)]?.focus();
     if (next.every(Boolean)) verify(next.join(''));
   };
-  if (!challenge?.challengeId || !supabase) return <Navigate to="/login" replace />;
+  if (!challenge?.challengeId || (!supabase && challenge.authProvider !== 'legacy-patient')) return <Navigate to="/login" replace />;
   return (
     <div className="background-container"><div className="login-card">
       <div className="logo-container"><img src={process.env.PUBLIC_URL + '/images/pgh logo.png'} alt="PGH Logo" className="logo" /></div>

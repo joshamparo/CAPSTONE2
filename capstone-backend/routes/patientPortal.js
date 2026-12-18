@@ -8,6 +8,7 @@ const { createRateLimiter } = require('../utils/rateLimit');
 const { listAppointments, getAppointment } = require('../utils/patientPortalData');
 
 router.use(security.webOrigin);
+router.post('/legacy/login', createRateLimiter({ max: 8, key: req => String(req.body?.email || '').trim().toLowerCase() }), require('../utils/legacyPatientSession').login);
 router.post('/logout', security.logout);
 router.use(requireRole(['patient']));
 router.use(security.requireAppSession);

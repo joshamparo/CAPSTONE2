@@ -120,7 +120,8 @@ async function verifyCode(req, res) {
     });
     if (result.status !== 200) return res.status(result.status).json({ message: result.message });
     res.cookie(COOKIE, token, { ...COOKIE_OPTIONS, maxAge: SESSION_MS });
-    res.json({ verified: true, patientId: id, email });
+    const sessionToken = req.legacyPatientSession ? require('./legacyPatientSession').complete(req.legacyPatientSession) : undefined;
+    res.json({ verified: true, patientId: id, email, ...(sessionToken ? { sessionToken } : {}) });
   } catch (error) { sendError(res, error, 'Unable to verify your code. Please try again.', 503); }
 }
 

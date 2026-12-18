@@ -120,6 +120,7 @@ const Login = () => {
         // Authenticate every account through the backend so protected API
         // requests receive a signed session token.
         const controller = new AbortController();
+        let patientLoginTimeout;
         const loginTimeout = window.setTimeout(() => controller.abort(), 15000);
         try {
           setIsSubmitting(true);
@@ -140,14 +141,32 @@ const Login = () => {
           } else {
             const errorData = responseData;
             credentialFailure = res.status === 400 || legacyPatient;
-            if (credentialFailure && supabase) {
+            if (credentialFailure) {
+              window.clearTimeout(loginTimeout);
+              patientLoginTimeout = window.setTimeout(() => controller.abort(), 45000);
               // Patient accounts are authenticated by the same Supabase Auth
               // project used by the mobile app; staff continue through the
               // backend OTP flow above.
-              const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
-                email: email.trim(),
-                password
-              });
+              let { data: authData, error: authError } = supabase
+                ? await supabase.auth.signInWithPassword({ email: email.trim(), password })
+                : { data: null, error: { code: 'invalid_credentials' } };
+              let authProvider = 'supabase';
+              if (!authData?.session?.access_token) {
+                const legacyResponse = await fetch(API_BASE + '/api/patient-portal/legacy/login', {
+                  method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ email: email.trim(), password }), signal: controller.signal
+                });
+                const legacyData = await legacyResponse.json().catch(() => ({}));
+                if (legacyResponse.ok && legacyData.sessionToken) {
+                  authProvider = 'legacy-patient'; authError = null;
+                  const user = { id: legacyData.authUserId, email: email.trim().toLowerCase() };
+                  authData = { user, session: { user, access_token: legacyData.sessionToken } };
+                } else if (legacyResponse.status !== 401) {
+                  credentialFailure = false;
+                  setError(legacyData.message || 'Patient sign-in is unavailable. Please try again.');
+                  return;
+                }
+              }
               const session = authData?.session;
               if (!authError && session?.access_token && authData?.user?.email) {
                 credentialFailure = false;
@@ -162,7 +181,8 @@ const Login = () => {
                   ['currentUser', 'otpChallengeId', 'tempLoginEmail', 'tempLoginRole', 'tempUserDetails'].forEach(key => localStorage.removeItem(key));
                   sessionStorage.setItem('patientOtpChallenge', JSON.stringify({
                     ...challenge,
-                    authUserId: authData.user.id,
+                    authUserId: authData.user.id, authProvider,
+                    ...(authProvider === 'legacy-patient' ? { loginToken: session.access_token } : {}),
                   }));
                   setLoginAttempts(0);
                   localStorage.removeItem('loginAttempts');
@@ -170,7 +190,7 @@ const Login = () => {
                   navigate('/patient-verify', { replace: true });
                   return;
                 }
-                await supabase.auth.signOut({ scope: 'local' });
+                if (authProvider === 'supabase') await supabase.auth.signOut({ scope: 'local' });
                 const checkError = await check.json().catch(() => ({}));
                 setError(check.status === 404
                   ? (checkError.message || 'No patient record is linked to this account. Please contact the clinic.')
@@ -195,6 +215,7 @@ const Login = () => {
           return; 
         } finally {
           window.clearTimeout(loginTimeout);
+          window.clearTimeout(patientLoginTimeout);
           setIsSubmitting(false);
         }
     }
