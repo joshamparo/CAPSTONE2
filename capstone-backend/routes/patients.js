@@ -14,6 +14,8 @@ const { appointmentEmail } = require('../utils/emailTemplates');
 const { patientUpdateAccess, sanitizePatientUpdateForRole } = require('../utils/patientUpdateAccess');
 const requireNurseDepartment = require('../middleware/requireNurseDepartment');
 const requireIdempotency = require('../middleware/requireIdempotency');
+const { isReceptionBooking, receptionBookingGuard } = require('../middleware/receptionBookingGuard');
+const { lockReceptionPatient, assertReceptionPatientAvailable } = require('../utils/receptionBooking');
 const { sendError } = require('../utils/httpErrors');
 const { isCentralIntakeRequest } = require('../utils/nursePatientAccess');
 const { resolveNursePatientScope } = require('../utils/nurseScope');
@@ -1436,7 +1438,7 @@ router.post('/er-registration', requireRole(['admin', 'nurse']), async (req, res
     }
 });
 
-router.post('/walk-in-intake', requireRole(['admin', 'nurse']), requireIdempotency('walk-in-intake'), async (req, res) => {
+router.post('/walk-in-intake', requireRole(['admin', 'nurse']), requireIdempotency('walk-in-intake', { required: isReceptionBooking }), receptionBookingGuard, async (req, res) => {
     let failureStage = 'validation';
     try {
         // Schema is installed by the prestart bootstrap. Keep request handling
@@ -1630,6 +1632,7 @@ router.post('/walk-in-intake', requireRole(['admin', 'nurse']), requireIdempoten
         const syncHmoInsideCoreTransaction = false;
         failureStage = 'core_transaction';
         const result = await prisma.$transaction(async (tx) => {
+            if (routeMeta.type === 'onsite_consult') await lockReceptionPatient(tx, payload, normalizedEmail);
             let patient = null;
 
             if (patientMode === 'existing') {
@@ -1702,7 +1705,7 @@ router.post('/walk-in-intake', requireRole(['admin', 'nurse']), requireIdempoten
                         : new Date(`${manilaDateKey}T00:00:00.000Z`);
                 const timeValue =
                     routeMeta.type === 'onsite_consult' && preferredTimeRaw
-                        ? new Date(`1970-01-01T${preferredTimeRaw}:00`)
+                        ? new Date(`1970-01-01T${preferredTimeRaw}:00Z`)
                         : new Date(`1970-01-01T${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:00`);
                 if (routeMeta.type === 'onsite_consult') {
                     if (Number.isNaN(appointmentDateValue.getTime())) {
@@ -1723,7 +1726,7 @@ router.post('/walk-in-intake', requireRole(['admin', 'nurse']), requireIdempoten
                     const selectedSpec = String(payload.selectedSpecialization || '').trim();
 
                     const specDoctorIds = selectedSpec
-                      ? await getIntakeDoctorIds(tx, selectedSpec).catch(() => [])
+                      ? await getIntakeDoctorIds(tx, selectedSpec)
                       : [];
 
                     if (!reservedDoctorId || !specDoctorIds.includes(reservedDoctorId)) {
@@ -1731,6 +1734,10 @@ router.post('/walk-in-intake', requireRole(['admin', 'nurse']), requireIdempoten
                         err.statusCode = 409;
                         throw err;
                     }
+
+                    // Same lock as the database capacity guard and schedule editor.
+                    await tx.$queryRaw`SELECT true AS locked FROM pg_advisory_xact_lock(hashtextextended(${reservedDoctorId}, 0))`;
+                    await assertReceptionPatientAvailable(tx, { patient, doctorId: reservedDoctorId, date: appointmentDateValue, time: timeValue });
 
                     if (reservedDoctorId) {
                         const doctorsToCheck = [reservedDoctorId];
@@ -1762,7 +1769,7 @@ router.post('/walk-in-intake', requireRole(['admin', 'nurse']), requireIdempoten
                                       appointment_date: appointmentDateValue
                                   },
                                   select: { id: true, appointment_time: true, status: true, doctor_uuid: true }
-                              }).catch(() => [])
+                              })
                             : await tx.appointments.findMany({
                                   where: {
                                       doctor_uuid: doctorsToCheck[0],
@@ -1770,7 +1777,7 @@ router.post('/walk-in-intake', requireRole(['admin', 'nurse']), requireIdempoten
                                       appointment_date: appointmentDateValue
                                   },
                                   select: { id: true, appointment_time: true, status: true }
-                              }).catch(() => []);
+                              });
                         const sameSlot = Array.isArray(sameSlotRows) ? sameSlotRows : [];
                         const byDoctor = new Map();
                         for (const a of sameSlot) {
@@ -1803,7 +1810,7 @@ router.post('/walk-in-intake', requireRole(['admin', 'nurse']), requireIdempoten
                                     reason: { contains: selectedSpec, mode: 'insensitive' },
                                     status: { notIn: ['Cancelled', 'Rejected', 'No-show'] }
                                 }
-                              }).catch(() => 0)
+                              })
                             : 0;
                         if (totalRemainingCapacity <= Number(pendingUnassigned || 0)) {
                             const err = new Error('Selected slot is already full.');
@@ -1825,7 +1832,7 @@ router.post('/walk-in-intake', requireRole(['admin', 'nurse']), requireIdempoten
                         },
                         select: { id: true, status: true }
                     })
-                    .catch(() => []);
+                    .catch((error) => { if (routeMeta.type === 'onsite_consult') throw error; return []; });
                 const overlap = (Array.isArray(overlapRows) ? overlapRows : []).some((a) => {
                     const st = String(a?.status || '').trim().toLowerCase();
                     if (st.includes('cancel') || st.includes('reject') || st.includes('no show') || st.includes('no-show')) return false;
@@ -2802,6 +2809,15 @@ router.post('/walk-in-intake', requireRole(['admin', 'nurse']), requireIdempoten
             hmoSync
         });
     } catch (err) {
+        if (isReceptionBooking(req)) {
+            const databaseMessage = String(err?.meta?.message || err?.message || '');
+            if (databaseMessage.includes('Selected slot is full across onsite and online consultations')) {
+                return res.status(409).json({ message: 'Selected slot is already full. Refresh the schedule and choose another time.' });
+            }
+            if (databaseMessage.includes('Selected time is outside the doctor weekly schedule')) {
+                return res.status(409).json({ message: 'The doctor schedule has changed. Refresh and choose another time.' });
+            }
+        }
         const reference = crypto.randomUUID().slice(0, 8);
         console.error('[Walk-in intake] Failed', {
             reference,

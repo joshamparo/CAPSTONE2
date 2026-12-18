@@ -35,13 +35,18 @@ async function readRequest(operation, actor, key) {
   return Array.isArray(rows) ? rows[0] : null;
 }
 
-function requireIdempotency(operation, { waitMs = 5000 } = {}) {
+function requireIdempotency(operation, { waitMs = 5000, required = false } = {}) {
   return async (req, res, next) => {
     const key = String(req.headers['x-idempotency-key'] || '').trim();
     // Backward compatibility for older deployed frontends. Updated clients send
     // a key; keeping this optional avoids interrupting emergency intake during a
     // rolling frontend/backend deployment.
-    if (!key) return next();
+    if (!key) {
+      if (typeof required === 'function' ? required(req) : required) {
+        return res.status(400).json({ message: 'Booking submission key is missing. Refresh the page and try again.' });
+      }
+      return next();
+    }
     if (!/^[A-Za-z0-9._:-]{8,200}$/.test(key)) {
       return res.status(400).json({ message: 'Invalid idempotency key.' });
     }

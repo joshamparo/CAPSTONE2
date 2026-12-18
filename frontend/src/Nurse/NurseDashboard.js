@@ -743,6 +743,7 @@ function NurseDashboard() {
   const [addPatientStep, setAddPatientStep] = useState(1);
   const [addPatientSaving, setAddPatientSaving] = useState(false);
   const walkInIdempotencyKeyRef = useRef('');
+  const walkInSubmittingRef = useRef(false);
   const [addPatientError, setAddPatientError] = useState("");
   const [walkInDoctorOptions, setWalkInDoctorOptions] = useState([]);
   const [walkInDoctorLoading, setWalkInDoctorLoading] = useState(false);
@@ -1341,7 +1342,7 @@ function NurseDashboard() {
 
   const handleAddPatientSubmit = async (e, options = {}) => {
     if (typeof e?.preventDefault === 'function') e.preventDefault();
-    if (addPatientSaving) return;
+    if (addPatientSaving || walkInSubmittingRef.current) return;
     setAddPatientError("");
 
     if (addPatientStep === 1) {
@@ -1498,6 +1499,7 @@ function NurseDashboard() {
       }
     }
 
+    walkInSubmittingRef.current = true;
     setAddPatientSaving(true);
     try {
       const response = await fetchJson(`/api/patients/walk-in-intake`, {
@@ -1723,6 +1725,7 @@ function NurseDashboard() {
       setModalType("error");
       setAddPatientError(String(err.message || "Failed to add patient."));
     } finally {
+      walkInSubmittingRef.current = false;
       setAddPatientSaving(false);
     }
   };
