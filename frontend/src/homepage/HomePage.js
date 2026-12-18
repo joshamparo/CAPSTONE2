@@ -257,11 +257,16 @@ function HomePage() {
 
     const sessionController = typeof AbortController !== 'undefined' ? new AbortController() : null;
     if (parsedSession?.sessionToken && parsedSession?.email) {
-      fetch(`${API_BASE}/api/staff/by-email?email=${encodeURIComponent(parsedSession.email)}`, {
+      const isPatient = String(parsedSession.role || parsedSession.account_type || parsedSession.roles || '').trim().toLowerCase() === 'patient';
+      const sessionPath = isPatient ? '/api/patient-portal/profile' : `/api/staff/by-email?email=${encodeURIComponent(parsedSession.email)}`;
+      fetch(`${API_BASE}${sessionPath}`, {
+        credentials: isPatient ? 'include' : 'same-origin',
         headers: buildAuthHeaders(parsedSession),
         signal: sessionController?.signal
       }).then((response) => {
-        if (![401, 403, 404].includes(response.status)) return;
+        if (!(isPatient ? [401, 403] : [401, 403, 404]).includes(response.status)) return;
+        // A late response for an older account must not clear a new sign-in.
+        if (sessionController?.signal.aborted || localStorage.getItem('currentUser') !== storedUser) return;
         localStorage.removeItem('currentUser');
         setUser(null);
       }).catch(() => {

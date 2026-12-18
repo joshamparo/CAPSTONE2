@@ -130,14 +130,16 @@ const Login = () => {
             signal: controller.signal
           });
     
-          if (res.ok) {
-            const data = await res.json();
+          const responseData = await res.json().catch(() => ({}));
+          const legacyPatient = res.ok && String(responseData.role || '').trim().toLowerCase() === 'patient';
+          if (res.ok && !legacyPatient) {
+            const data = responseData;
             role = String(data.role || '').toLowerCase();
             loginChallenge = data;
             isValid = Boolean(data.otpRequired && data.challengeId);
           } else {
-            const errorData = await res.json().catch(() => ({}));
-            credentialFailure = res.status === 400;
+            const errorData = responseData;
+            credentialFailure = res.status === 400 || legacyPatient;
             if (credentialFailure && supabase) {
               // Patient accounts are authenticated by the same Supabase Auth
               // project used by the mobile app; staff continue through the
@@ -157,7 +159,7 @@ const Login = () => {
                 });
                 if (check.ok) {
                   const challenge = await check.json();
-                  localStorage.removeItem('currentUser');
+                  ['currentUser', 'otpChallengeId', 'tempLoginEmail', 'tempLoginRole', 'tempUserDetails'].forEach(key => localStorage.removeItem(key));
                   sessionStorage.setItem('patientOtpChallenge', JSON.stringify({
                     ...challenge,
                     authUserId: authData.user.id,

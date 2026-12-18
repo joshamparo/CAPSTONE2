@@ -470,7 +470,10 @@ router.post('/login', loginRateLimit, async (req, res) => {
         const user = selected?.user || null;
         const modelType = selected?.model || null;
         
-        if (!user) {
+        // Patient credentials must be verified by the app's Supabase Auth,
+        // never by a legacy patient row in the staff/account tables. The generic
+        // credential response makes the web client use its patient auth flow.
+        if (!user || normalizeRole(user.account_type || user.roles || '') === 'patient') {
             return res.status(400).json({ message: 'Invalid email or password.' });
         }
         if (user.is_active === false) {
@@ -1140,6 +1143,10 @@ router.post('/login/otp/verify', otpVerifyRateLimit, async (req, res) => {
                 : `Invalid verification code. ${5 - attempts} attempt${5 - attempts === 1 ? '' : 's'} remaining.` });
         }
         const user = await findUserByModelAndId(challenge.user_model, challenge.user_id);
+        // Reject patient challenges issued by an older server before this fix.
+        if (normalizeRole(challenge.role) === 'patient' || normalizeRole(user?.account_type || user?.roles || '') === 'patient') {
+            return res.status(400).json({ message: 'Please sign in again to verify your patient app account.' });
+        }
         if (!user || user.is_active === false) return res.status(403).json({ message: 'This account is unavailable. Contact an administrator.' });
         const consumed = await prisma.$transaction(async tx => {
             const rows = await tx.$queryRawUnsafe(
