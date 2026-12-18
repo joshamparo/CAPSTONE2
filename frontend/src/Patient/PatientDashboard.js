@@ -1,8 +1,9 @@
-﻿import React, { useCallback, useEffect, useRef, useState } from 'react';
+﻿import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { CalendarDays, ChevronLeft, ChevronRight, Clock3, LogOut, MapPin, RefreshCw, Smartphone, UserRound, Video } from 'lucide-react';
 import { API_BASE, buildAuthHeaders, fetchJson, getCurrentUser } from '../utils/api';
 import { supabase } from '../lib/supabaseClient';
+import PatientProfileContext from '../login/PatientProfileContext';
 import './PatientDashboard.css';
 import AppointmentDetails from './AppointmentDetails';
 import ClinicContact from './ClinicContact';
@@ -49,9 +50,10 @@ export default function PatientDashboard() {
     const section = new URLSearchParams(location.search).get('section');
     if (['appointments', 'profile', 'contact'].includes(section)) setView(section);
   }, [location.search, location.key]);
-  const [profile, setProfile] = useState(null);
+  const sessionProfile = useContext(PatientProfileContext);
+  const [profile, setProfile] = useState(sessionProfile);
   const [profileError, setProfileError] = useState('');
-  const [profileLoading, setProfileLoading] = useState(true);
+  const [profileLoading, setProfileLoading] = useState(!sessionProfile);
   const [items, setItems] = useState([]);
   const [status, setStatus] = useState('all');
   const [page, setPage] = useState(1);
@@ -74,13 +76,17 @@ export default function PatientDashboard() {
 
   useEffect(() => {
     let active = true;
+    if (refresh === 0 && sessionProfile) {
+      setProfile(sessionProfile); setProfileError(''); setProfileLoading(false);
+      return () => { active = false; };
+    }
     setProfileLoading(true);
     setProfileError('');
     request('profile').then(data => { if (active) setProfile(data); })
       .catch(err => { if (active) handleError(err, setProfileError); })
       .finally(() => { if (active) setProfileLoading(false); });
     return () => { active = false; };
-  }, [request, refresh, handleError]);
+  }, [request, refresh, handleError, sessionProfile]);
 
   useEffect(() => {
     let active = true;

@@ -10,6 +10,10 @@ function readChallenge() {
 
 export default function PatientOtpPage() {
   const navigate = useNavigate();
+  useEffect(() => {
+    // Download code/CSS while the patient reads their email; no patient data is fetched.
+    import('../Patient/PatientDashboard').catch(() => {});
+  }, []);
   const [challenge, setChallenge] = useState(readChallenge);
   const [code, setCode] = useState(new Array(6).fill(''));
   const inputRefs = useRef([]);
@@ -47,10 +51,9 @@ export default function PatientOtpPage() {
       const verified = verification || await call('otp/verify', current.access_token, { challengeId: challenge.challengeId, code: enteredCode });
       setVerification(verified);
       const portalToken = verified.sessionToken || current.access_token;
-      const profile = await fetchJson('/api/patient-portal/profile', { apiBase: API_BASE, credentials: 'include', headers: { Authorization: `Bearer ${portalToken}` } });
       localStorage.setItem('currentUser', JSON.stringify({ id: verified.patientId, patientId: verified.patientId,
         authUserId: current.user.id, authProvider: challenge.authProvider || 'supabase', role: 'patient', email: verified.email,
-        name: `${profile.first_name || ''} ${profile.last_name || ''}`.trim(), sessionToken: portalToken }));
+        sessionToken: portalToken }));
       sessionStorage.removeItem('patientOtpChallenge');
       navigate('/patient', { replace: true });
     } catch (err) {

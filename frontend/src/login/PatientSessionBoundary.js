@@ -2,11 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { supabase } from '../lib/supabaseClient';
 import { API_BASE, fetchJson } from '../utils/api';
+import PatientProfileContext from './PatientProfileContext';
 
 // Supabase keeps its refresh token in its own session store. Only the current
 // access token is copied to the API session used by the rest of the website.
 export default function PatientSessionBoundary({ children }) {
   const [state, setState] = useState('loading');
+  const [profile, setProfile] = useState(null);
   const [revision, setRevision] = useState(0);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
@@ -26,8 +28,8 @@ export default function PatientSessionBoundary({ children }) {
       }
       localStorage.setItem('currentUser', JSON.stringify({ ...stored, sessionToken: session.access_token }));
       fetchJson('/api/patient-portal/profile', { apiBase: API_BASE, credentials: 'include',
-        headers: { Authorization: `Bearer ${session.access_token}` } }).then(() => {
-        if (active && version === checkVersion) { setRevision(n => n + 1); setState('ready'); }
+        headers: { Authorization: `Bearer ${session.access_token}` } }).then(data => {
+        if (active && version === checkVersion) { setProfile(data); setRevision(n => n + 1); setState('ready'); }
       }).catch(error => {
         if (!active || version !== checkVersion) return;
         if (error.status === 401 || error.status === 403) {
@@ -39,8 +41,8 @@ export default function PatientSessionBoundary({ children }) {
     try { legacyUser = JSON.parse(localStorage.getItem('currentUser') || 'null'); } catch (_) {}
     if (legacyUser?.authProvider === 'legacy-patient') {
       fetchJson('/api/patient-portal/profile', { apiBase: API_BASE, credentials: 'include',
-        headers: { Authorization: 'Bearer ' + legacyUser.sessionToken } }).then(() => {
-        if (active) setState('ready');
+        headers: { Authorization: 'Bearer ' + legacyUser.sessionToken } }).then(data => {
+        if (active) { setProfile(data); setState('ready'); }
       }).catch(error => {
         if (!active) return;
         if ([401, 403].includes(error.status)) {
@@ -64,5 +66,5 @@ export default function PatientSessionBoundary({ children }) {
   if (state === 'error') return <div role="alert" style={{ padding: 24 }}>Unable to verify your session. <button onClick={() => { setState('loading'); setRetry(n => n + 1); }}>Try again</button></div>;
   // A new React element makes the protected route re-read the renewed token,
   // while preserving the patient's current page, filters and open dialog.
-  return React.cloneElement(children, { patientSessionRevision: revision });
+  return <PatientProfileContext.Provider value={profile}>{React.cloneElement(children, { patientSessionRevision: revision })}</PatientProfileContext.Provider>;
 }
