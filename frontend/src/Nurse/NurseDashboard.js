@@ -4600,6 +4600,8 @@ function NurseDashboard() {
                 item: r._parsed?.item || '',
                 patient: r._parsed?.patient || '',
                 status: r.status || 'Pending',
+                pharmacyResponse: r.response_note || '',
+                pharmacyRespondedAt: r.responded_at || null,
                 time: relativeTime(rawIso),
                 createdAt: rawIso,
                 priority: r._parsed?.priority || 'Routine',
@@ -4641,7 +4643,7 @@ function NurseDashboard() {
     const type = activeOrderTab === 'medications' ? 'Medication' : (activeOrderTab === 'labs' ? 'Lab' : 'Supply');
     const itemText = `${orderFormData.item || ''}${orderFormData.dosage ? ` ${orderFormData.dosage}` : ''}`.trim();
     const patientText = String(orderFormData.patientName || '').trim() || 'Unknown';
-    const qty = Number(orderFormData.quantity || 1) || 1;
+    const qty = Number(orderFormData.quantity);
     const pr = String(orderFormData.priority || 'Routine').trim() || 'Routine';
 
     setOrderSubmitting(true);
@@ -4679,20 +4681,7 @@ function NurseDashboard() {
         if (!productId || !/^\d+$/.test(productId)) throw new Error('Select an item from inventory.');
         if (productType !== 'medicine' && productType !== 'supply') throw new Error('Invalid item type.');
         if (!Number.isFinite(unitPrice) || unitPrice < 0) throw new Error('Invalid item price.');
-        if (qty < 1) throw new Error('Quantity must be at least 1.');
-
-        const product = (Array.isArray(pharmacyCatalog) ? pharmacyCatalog : []).find((p) => String(p.id) === String(productId));
-        const currentStock = product != null ? Number(product.stock ?? 0) : null;
-        if (currentStock !== null) {
-          if (!Number.isFinite(currentStock) || currentStock <= 0) {
-            const nameText = product?.name ? ` (${product.name})` : '';
-            throw new Error(`Cannot order: no stock left${nameText}.`);
-          }
-          if (currentStock < qty) {
-            const nameText = product?.name ? ` (${product.name})` : '';
-            throw new Error(`Cannot order${nameText}: requested ${qty} but only ${currentStock} in stock.`);
-          }
-        }
+        if (!Number.isSafeInteger(qty) || qty < 1 || qty > 10000) throw new Error('Quantity must be a whole number from 1 to 10000.');
 
         const lineTotal = (Math.round(unitPrice * 100) / 100) * qty;
 
@@ -4719,9 +4708,13 @@ function NurseDashboard() {
           orderFormData.notes ? `Notes: ${String(orderFormData.notes).trim()}` : ''
         ].filter(Boolean).join('\n');
 
+        const fingerprint = JSON.stringify({ type, patientId: orderFormData.patientId, details: msgLines });
+        if (pharmacyOrderKeyRef.current.fingerprint !== fingerprint) {
+          pharmacyOrderKeyRef.current = { fingerprint, key: globalThis.crypto?.randomUUID?.() || `nurse-pharmacy-${Date.now()}` };
+        }
         res = await fetch(`${API_BASE}/api/requests`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+          headers: { 'Content-Type': 'application/json', ...getAuthHeaders(), 'x-idempotency-key': pharmacyOrderKeyRef.current.key },
           body: JSON.stringify({
             patientId: orderFormData.patientId || null,
             patientName: patientText,
@@ -4732,8 +4725,9 @@ function NurseDashboard() {
         });
       }
 
-      if (!res.ok) throw new Error('Failed');
-      await res.json().catch(() => null);
+      const response = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(response?.message || 'Unable to submit the order. Please try again.');
+      if (type !== 'Lab') pharmacyOrderKeyRef.current = { fingerprint: '', key: '' };
       if (type === 'Lab') clinicalOrderIdempotencyKeyRef.current = '';
       await refreshRecentOrders({ silent: true });
       setSuccessMessage(`${type} order submitted successfully!`);
@@ -4804,6 +4798,7 @@ function NurseDashboard() {
   const [pharmacyCatalogSearch, setPharmacyCatalogSearch] = useState('');
   const [orderSubmitting, setOrderSubmitting] = useState(false);
   const clinicalOrderIdempotencyKeyRef = useRef('');
+  const pharmacyOrderKeyRef = useRef({ fingerprint: '', key: '' });
 
   const refreshPharmacyCatalog = async () => {
     setPharmacyCatalogLoading(true);
@@ -8350,6 +8345,7 @@ function NurseDashboard() {
                                     </h3>
                                 </div>
                                 <form onSubmit={handleOrderSubmit} className="order-form">
+                                    {activeOrderTab !== 'labs' && <p style={{ color: '#64748b', fontSize: 13 }}>You can submit an order even when stock is unavailable. Pharmacy will review it and respond here.</p>}
                                     <fieldset className="form-group-box">
                                         <legend className="box-label">Patient Details</legend>
                                         <div className="form-row">
@@ -8703,6 +8699,7 @@ function NurseDashboard() {
                                             {selectedRecentOrder.quantity ? <div><span>Quantity</span><strong>{selectedRecentOrder.quantity}</strong></div> : null}
                                             {selectedRecentOrder.dosage ? <div><span>Dosage</span><strong>{selectedRecentOrder.dosage}</strong></div> : null}
                                         </div>
+                                        {selectedRecentOrder.pharmacyResponse ? <div className="recent-order-detail-notes"><span>Pharmacy response</span><p>{selectedRecentOrder.pharmacyResponse}</p>{selectedRecentOrder.pharmacyRespondedAt && <small>{new Date(selectedRecentOrder.pharmacyRespondedAt).toLocaleString()}</small>}</div> : null}
                                         {selectedRecentOrder.notes ? <div className="recent-order-detail-notes"><span>Notes</span><p>{selectedRecentOrder.notes}</p></div> : null}
                                     </div>
                                 ) : null}
@@ -8742,6 +8739,7 @@ function NurseDashboard() {
                                             <div className="order-details">
                                                 <h4 className="order-title">{order.item}</h4>
                                                 <p className="order-patient">{order.patient}</p>
+                                                {order.pharmacyResponse && <p style={{ color: '#9a3412', fontSize: 12, margin: '4px 0' }}>Pharmacy: {order.pharmacyResponse}</p>}
                                                 <span className="order-time">{order.time}</span>
                                             </div>
                                             <div className={`order-status status-${String(order.status || '').toLowerCase().replace(/\s+/g, '-')}`}>
@@ -8749,7 +8747,8 @@ function NurseDashboard() {
                                                 {order.status === 'Scheduled' && <Calendar size={14} />}
                                                 {order.status === 'In Progress' && <Activity size={14} />}
                                                 {order.status === 'Completed' && <CheckCircle size={14} />}
-                                                {(order.status === 'Cancelled' || order.status === 'Rejected') && <XCircle size={14} />}
+                                                {(order.status === 'Cancelled' || order.status === 'Rejected' || order.status === 'Out of Stock') && <XCircle size={14} />}
+                                                <span>{order.status}</span>
                                             </div>
                                         </div>
                                     ))

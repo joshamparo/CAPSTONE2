@@ -360,6 +360,10 @@ model requests {
   patient_id   String?   @db.Uuid
   patient_name String?
   requested_by String?
+  requested_by_email String?
+  response_note String?
+  responded_by String?
+  responded_at DateTime? @db.Timestamptz(6)
   message      String?
   status       String?
   created_at   DateTime? @default(now()) @db.Timestamptz(6)

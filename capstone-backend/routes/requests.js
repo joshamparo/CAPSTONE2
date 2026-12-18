@@ -2,13 +2,13 @@ const express = require('express');
 const router = express.Router();
 const prisma = require('../utils/prisma');
 const requireRole = require('../middleware/requireRole');
+const { recordActivity } = require('../utils/activityAudit');
+const { fail, normalizeItems, inventoryItem, requesterIdentity } = require('../utils/pharmacyRequests');
 const requireIdempotency = require('../middleware/requireIdempotency');
 const { sendError } = require('../utils/httpErrors');
 
 const normalizeRole = (v) => String(v || '').trim().toLowerCase();
 const headerRole = (req) => normalizeRole(req.headers['x-user-role']);
-const headerName = (req) => String(req.headers['x-user-name'] || '').trim();
-const headerEmail = (req) => String(req.headers['x-user-email'] || '').trim();
 
 const serialize = (obj) =>
   JSON.parse(JSON.stringify(obj, (_k, v) => (typeof v === 'bigint' ? v.toString() : v)));
@@ -43,78 +43,64 @@ function parseStructuredItemsFromMessage(msg) {
 
 router.use(requireRole(['nurse', 'pharmacist', 'admin']));
 
-// POST: Create a new correction request
-router.post('/', async (req, res) => {
+// POST: Submit an inventory order or existing correction request
+router.post('/', requireIdempotency('pharmacy-request-create'), async (req, res) => {
     try {
         const role = headerRole(req);
         if (role !== 'nurse' && role !== 'admin') return res.status(403).json({ message: 'Forbidden' });
 
-        const hdrName = headerName(req);
-        const { patientId, patientName, requesterName, requestType, details } = req.body;
+        const identity = await requesterIdentity(prisma, req.auth);
+        const { patientId, patientName, requestType, details } = req.body;
 
-        const requestedBy = role === 'admin' ? String(requesterName || '').trim() : hdrName;
+        const requestedBy = identity.name;
         if (!requestedBy || !requestType || !details) {
             return res.status(400).json({ message: "Requester Name, Request Type, and Details are required" });
         }
 
         const requestTypeClean = String(requestType || '').trim();
         if (!requestTypeClean) return res.status(400).json({ message: 'Request Type cannot be empty.' });
-        const detailsTrim = String(details || '').trim();
+        let detailsTrim = String(details || '').trim();
+        if (detailsTrim.length > 20000) throw fail('Request details are too long.');
         if (!detailsTrim) return res.status(400).json({ message: 'Details cannot be empty.' });
 
         if (requestTypeClean === 'Medication' || requestTypeClean === 'Supply') {
-          const items = parseStructuredItemsFromMessage(detailsTrim);
-          if (!items.length) return res.status(400).json({ message: `${requestTypeClean} request must include at least one item.` });
-          for (const it of items) {
-            const type = String(it?.type || it?.itemType || '').trim().toLowerCase();
-            const itemId = String(it?.itemId || it?.id || '').trim();
-            const qtyRaw = Number(it?.qty || it?.quantity || 0);
-            const qty = Number.isFinite(qtyRaw) && qtyRaw > 0 ? Math.trunc(qtyRaw) : 0;
-            if (!itemId || !/^\d+$/.test(itemId)) {
-              return res.status(400).json({ message: `Invalid item id in ${requestTypeClean.toLowerCase()} request.` });
-            }
-            if (type !== 'medicine' && type !== 'supply') {
-              return res.status(400).json({ message: `Item type must be medicine or supply (got ${type || 'empty'}).` });
-            }
-            if (qty < 1) return res.status(400).json({ message: `Quantity must be at least 1 for item ${it?.name || it?.item || itemId}.` });
-            if (type === 'medicine') {
-              const row = await prisma.medicines.findUnique({ where: { id: BigInt(itemId) } }).catch(() => null);
-              if (!row) return res.status(400).json({ message: `Medicine not found (id ${itemId}).` });
-              const stock = Number(row.stock || 0);
-              if (stock <= 0) return res.status(400).json({ message: `Cannot order: no stock left for ${row.name || 'medicine'}.` });
-              if (stock < qty) return res.status(400).json({ message: `Cannot order ${row.name || 'medicine'}: requested ${qty} but only ${stock} in stock.` });
-            } else if (type === 'supply') {
-              const row = await prisma.inventory?.findUnique?.({ where: { id: BigInt(itemId) } })
-                || await prisma.supplies?.findUnique?.({ where: { id: BigInt(itemId) } })
-                || null;
-              if (row) {
-                const stock = Number(row.stock_available ?? row.stockAvailable ?? row.stock ?? row.qty ?? row.quantity ?? 0);
-                if (Number.isFinite(stock)) {
-                  if (stock <= 0) return res.status(400).json({ message: `Cannot order: no stock left for ${row.name || row.item_name || 'supply'}.` });
-                  if (stock < qty) return res.status(400).json({ message: `Cannot order ${row.name || row.item_name || 'supply'}: requested ${qty} but only ${stock} in stock.` });
-                }
-              }
-            }
-          }
+          if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(patientId || ''))) throw fail('Select a patient before submitting the order.');
+          const patient = await prisma.patients.findUnique({where:{id:patientId},select:{id:true}});
+          if (!patient) throw fail('Patient not found. Refresh the patient list.',404);
+          const items = normalizeItems(parseStructuredItemsFromMessage(detailsTrim));
+          const expectedType = requestTypeClean === 'Medication' ? 'medicine' : 'supply';
+          if (items.some(item => item.type !== expectedType)) throw fail('The selected items do not match the request type.');
+          const canonical = [];
+          for (const item of items) canonical.push(await inventoryItem(prisma,item));
+          // Stock is checked when pharmacy fulfills, not when a nurse asks.
+          // Canonical inventory names/prices replace caller-supplied billing data.
+          detailsTrim = detailsTrim.split('\n').filter(line => !/^\s*(type|itemsjson|items|unit price|total amount)\s*:/i.test(line)).join('\n');
+          detailsTrim += '\nType: ' + requestTypeClean.toLowerCase() + '\nItemsJson: ' + JSON.stringify(canonical.map(({stock,...item})=>item));
+          detailsTrim += '\nTotal Amount: ' + toMoney(canonical.reduce((sum,item)=>sum+item.lineTotal,0));
         }
 
         const safePatientName = patientName != null ? String(patientName).trim() : '';
 
-        const newRequest = await prisma.requests.create({
-            data: {
-                patient_id: patientId,
-                patient_name: safePatientName || null,
-                requested_by: requestedBy,
-                // requestType isn't in the schema, using message for details
-                message: detailsTrim,
-                status: 'Pending'
-            }
-        });
+        const newRequest = await prisma.$transaction(async tx => {
+            const saved = await tx.requests.create({
+                data: {
+                    patient_id: patientId,
+                    patient_name: safePatientName || null,
+                    requested_by: requestedBy,
+                    requested_by_email: identity.email,
+                    // requestType isn't in the schema, using message for details
+                    message: detailsTrim,
+                    status: 'Pending'
+                }
+            });
 
+            await recordActivity(tx,req.auth,{action:'Create Pharmacy Request',target:`Request:${saved.id}`,details:`Submitted ${requestTypeClean} request.`});
+            return saved;
+        });
         res.status(201).json({ ...serialize(newRequest), id: newRequest.id.toString() });
     } catch (err) {
         console.error("Error creating request:", err);
-        sendError(res, err, 'Unable to load requests.');
+        sendError(res, err, 'Unable to submit request.');
     }
 });
 
@@ -122,21 +108,22 @@ router.post('/', async (req, res) => {
 router.get('/', async (req, res) => {
     try {
         const role = headerRole(req);
-        const hdrName = headerName(req);
         const requesterName = String(req.query.requesterName || '').trim();
         const status = String(req.query.status || '').trim();
         const takeRaw = Number(req.query.take);
         const skipRaw = Number(req.query.skip);
-        const take = Number.isFinite(takeRaw) ? Math.min(500, Math.max(1, takeRaw)) : 200;
-        const skip = Number.isFinite(skipRaw) ? Math.min(5000, Math.max(0, skipRaw)) : 0;
+        const take = Number.isFinite(takeRaw) ? Math.min(500, Math.max(1, Math.trunc(takeRaw))) : 200;
+        const skip = Number.isFinite(skipRaw) ? Math.min(5000, Math.max(0, Math.trunc(skipRaw))) : 0;
 
         const where = {};
         if (status) where.status = status;
 
         if (role === 'nurse') {
-            if (!hdrName) return res.status(401).json({ message: 'Unauthorized' });
-            // Nurses can only see their own requests; ignore mismatched requesterName filters.
-            where.requested_by = hdrName;
+            const identity = await requesterIdentity(prisma, req.auth);
+            where.OR = [
+              {requested_by_email: identity.email},
+              {requested_by_email: null, requested_by: identity.name}
+            ];
         } else if (requesterName) {
             where.requested_by = requesterName;
         }
@@ -152,7 +139,7 @@ router.get('/', async (req, res) => {
                     }
                 }
             },
-            orderBy: { created_at: 'desc' },
+            orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
             take,
             skip
         });
@@ -182,8 +169,8 @@ router.get('/', async (req, res) => {
 router.post('/:id/fulfill', requireIdempotency('pharmacy-request-fulfill'), async (req, res) => {
     try {
         const role = headerRole(req);
-        const hdrName = headerName(req);
-        const hdrEmail = headerEmail(req);
+        const hdrName = req.auth.email;
+        const hdrEmail = req.auth.email;
         if (role !== 'pharmacist' && role !== 'admin') return res.status(403).json({ message: 'Forbidden' });
 
         const idRaw = String(req.params.id || '').trim();
@@ -207,24 +194,7 @@ router.post('/:id/fulfill', requireIdempotency('pharmacy-request-fulfill'), asyn
         const items = parseStructuredItemsFromMessage(current.message);
         if (!items.length) return res.status(400).json({ message: 'Request has no billable items' });
 
-        const normalizedItems = items
-          .map((it) => {
-            const type = String(it?.type || it?.itemType || '').trim().toLowerCase();
-            const itemId = String(it?.itemId || it?.id || '').trim();
-            const name = String(it?.name || it?.item || it?.item_name || '').trim();
-            const qty = Math.max(1, Math.trunc(Number(it?.qty || it?.quantity || 1)));
-            const unitPriceRaw = Number(it?.unitPrice ?? it?.unit_price ?? it?.price ?? 0);
-            const unitPrice = Number.isFinite(unitPriceRaw) && unitPriceRaw >= 0 ? unitPriceRaw : 0;
-            if (!itemId || !/^\d+$/.test(itemId)) return null;
-            if (type !== 'medicine' && type !== 'supply') return null;
-            const lineTotal = (Math.round(unitPrice * 100) / 100) * qty;
-            const label = type === 'medicine' ? 'Medicine' : 'Supply';
-            const description = `${label}: ${name || 'Item'}${qty ? ` x${qty}` : ''}`;
-            return { type, itemId, name, qty, unitPrice, lineTotal, description };
-          })
-          .filter(Boolean);
-
-        if (!normalizedItems.length) return res.status(400).json({ message: 'Invalid items' });
+        const normalizedItems = normalizeItems(items);
 
         const result = await prisma.$transaction(async (tx) => {
           const lockedRows = await tx.$queryRaw`
@@ -251,7 +221,9 @@ router.post('/:id/fulfill', requireIdempotency('pharmacy-request-fulfill'), asyn
             throw err;
           }
 
-          for (const it of normalizedItems) {
+          for (let index = 0; index < normalizedItems.length; index++) {
+            const it = await inventoryItem(tx,normalizedItems[index],true);
+            normalizedItems[index] = it;
             if (it.type === 'medicine') {
               const id = BigInt(it.itemId);
               const medRows = await tx.$queryRaw`SELECT id, name, stock FROM public.medicines WHERE id = ${id} FOR UPDATE`;
@@ -307,6 +279,7 @@ router.post('/:id/fulfill', requireIdempotency('pharmacy-request-fulfill'), asyn
             }
           }
 
+          await tx.$queryRawUnsafe('SELECT true AS locked FROM pg_advisory_xact_lock(hashtextextended($1, 0))', `pharmacy-billing:${patientId}`);
           const open = await tx.billing_invoices.findFirst({
             where: {
               patient_id: patientId,
@@ -339,7 +312,8 @@ router.post('/:id/fulfill', requireIdempotency('pharmacy-request-fulfill'), asyn
           });
 
           const addTotal = normalizedItems.reduce((sum, it) => sum + Number(it.lineTotal || 0), 0);
-          const prevTotal = Number(invoice.total_amount || 0);
+          const [lockedInvoice] = await tx.$queryRawUnsafe('SELECT total_amount FROM public.billing_invoices WHERE id=$1 FOR UPDATE',invoice.id);
+          const prevTotal = Number(lockedInvoice.total_amount || 0);
           const nextTotal = toMoney(prevTotal + addTotal);
 
           await tx.billing_invoices.update({
@@ -352,18 +326,9 @@ router.post('/:id/fulfill', requireIdempotency('pharmacy-request-fulfill'), asyn
             data: { status: 'Completed' }
           });
 
+          await recordActivity(tx,req.auth,{action:'Update Pharmacy Request',target:`Request:${requestId}`,details:`Fulfilled request; invoice ${invoice.id}.`});
           return { invoiceId: invoice.id, request: updatedRequest, addedAmount: toMoney(addTotal) };
-        });
-
-        prisma.activity_logs.create({
-          data: {
-            actor_name: hdrName || 'Pharmacist',
-            role: role === 'admin' ? 'Admin' : 'Pharmacist',
-            action: 'Update',
-            target: `Request:${requestId.toString()}`,
-            details: `Fulfilled request and added to billing • invoice ${result.invoiceId.toString()} • amount ${result.addedAmount}`
-          }
-        }).catch(() => {});
+        }, {maxWait:5000,timeout:15000});
 
         res.json({
           invoiceId: result.invoiceId.toString(),
@@ -376,82 +341,41 @@ router.post('/:id/fulfill', requireIdempotency('pharmacy-request-fulfill'), asyn
     }
 });
 
-// PUT: Update request status
+// Only pharmacy staff can process or return a request. All decisions lock
+// the same row as fulfillment, so a return cannot race with dispensing.
 router.put('/:id', async (req, res) => {
-    try {
-        const role = headerRole(req);
-        const hdrName = headerName(req);
-        const requestedStatus = String(req.body?.status || '').trim();
-        const idRaw = String(req.params.id || '').trim();
-        if (!/^\d+$/.test(idRaw)) return res.status(400).json({ message: 'Invalid request id.' });
-        const requestId = BigInt(idRaw);
-
-        const current = await prisma.requests.findUnique({
-            where: { id: requestId }
-        });
-        if (!current) return res.status(404).json({ message: 'Request not found' });
-        if (role === 'nurse') {
-            if (!hdrName) return res.status(401).json({ message: 'Unauthorized' });
-            if (String(current.requested_by || '').trim() !== hdrName) return res.status(403).json({ message: 'Forbidden' });
-        } else if (role !== 'pharmacist' && role !== 'admin') {
-            return res.status(403).json({ message: 'Forbidden' });
+  try {
+    if (!['pharmacist','admin'].includes(req.auth.role)) throw fail('Only pharmacy staff can respond to this request.',403);
+    const idRaw = String(req.params.id || '');
+    if (!/^[1-9]\d{0,17}$/.test(idRaw)) throw fail('Invalid request id.');
+    const requestedStatus = String(req.body?.status || '').trim();
+    if (!['Processing','Out of Stock'].includes(requestedStatus)) throw fail('Unsupported request status.');
+    const note = String(req.body?.responseNote || '').trim();
+    if (requestedStatus === 'Out of Stock' && (note.length < 5 || note.length > 500)) throw fail('Write a pharmacy response of 5 to 500 characters.');
+    const updated = await prisma.$transaction(async tx => {
+      const [current] = await tx.$queryRawUnsafe('SELECT * FROM public.requests WHERE id=$1 FOR UPDATE',BigInt(idRaw));
+      if (!current) throw fail('Request not found.',404);
+      const items = normalizeItems(parseStructuredItemsFromMessage(current.message));
+      const currentStatus = String(current.status || 'Pending').toLowerCase();
+      const allowed = requestedStatus === 'Processing' ? ['pending'] : ['pending','processing','in progress','approved'];
+      if (!allowed.includes(currentStatus)) throw fail('This request was already processed or returned. Refresh the list.',409);
+      if (requestedStatus === 'Out of Stock') {
+        let shortage = false;
+        for (const item of items) {
+          const inventory = await inventoryItem(tx,item,true);
+          if (inventory.stock < item.qty) shortage = true;
         }
-
-        const currentStatus = String(current.status || 'Pending').trim().toLowerCase();
-        const wantsProcessing = requestedStatus.toLowerCase() === 'processing';
-        if (!wantsProcessing) return res.status(400).json({ message: 'Unsupported request status.' });
-        if (currentStatus !== 'pending') {
-            return res.status(409).json({ message: ['processing', 'in progress', 'approved'].includes(currentStatus) ? 'Request is already being processed.' : 'Only pending requests can be processed.' });
-        }
-
-        // Processing is the canonical Pharmacy workflow status. The fallback
-        // labels keep deployments safe while an older instance restarts and
-        // applies the expanded requests_status_check above.
-        let updatedRequest = null;
-        let constraintError = null;
-        for (const nextStatus of ['Processing', 'In Progress', 'Approved']) {
-            try {
-                const updatedRows = await prisma.$queryRaw`
-                    UPDATE public.requests
-                    SET status = ${nextStatus}
-                    WHERE id = ${requestId}
-                      AND lower(coalesce(status, 'pending')) = 'pending'
-                    RETURNING id, patient_id, patient_name, requested_by, message, status, created_at
-                `;
-                updatedRequest = Array.isArray(updatedRows) ? updatedRows[0] : null;
-                constraintError = null;
-                break;
-            } catch (error) {
-                const errorText = [error?.message, error?.meta?.message, error?.meta?.cause].filter(Boolean).join(' ');
-                const isStatusConstraint = String(error?.meta?.code || '') === '23514'
-                    || /23514|requests_status_check/i.test(errorText);
-                if (!isStatusConstraint) throw error;
-                constraintError = error;
-            }
-        }
-        if (constraintError && !updatedRequest) {
-            const error = new Error('The database request-status rules need to be updated before this request can be processed.');
-            error.statusCode = 409;
-            throw error;
-        }
-        if (!updatedRequest) return res.status(409).json({ message: 'Request status changed. Refresh and try again.' });
-
-        prisma.activity_logs.create({
-            data: {
-                actor_name: hdrName || 'Pharmacist',
-                role: role === 'admin' ? 'Admin' : 'Pharmacist',
-                action: 'Update',
-                target: `Request:${idRaw}`,
-                details: 'Started processing pharmacy request'
-            }
-        }).catch(() => {});
-
-        res.json(serialize(updatedRequest));
-    } catch (err) {
-        console.error('Error processing pharmacy request:', err);
-        sendError(res, err, 'Unable to process request.', 400);
-    }
+        if (!shortage) throw fail('Stock is available for this request. Refresh inventory before responding.',409);
+      }
+      const result = await tx.requests.update({where:{id:BigInt(idRaw)},data:{
+        status:requestedStatus,
+        ...(requestedStatus === 'Out of Stock' ? {response_note:note,responded_by:req.auth.email,responded_at:new Date()} : {})
+      }});
+      await recordActivity(tx,req.auth,{action:'Update Pharmacy Request',target:'Request:'+idRaw,details:requestedStatus === 'Out of Stock' ? 'Returned request: insufficient stock. No stock deducted or charges created.' : 'Started processing pharmacy request.'});
+      return result;
+    });
+    res.json(serialize(updated));
+  } catch(error) { sendError(res,error,'Unable to update pharmacy request.'); }
 });
 
 module.exports = router;
-

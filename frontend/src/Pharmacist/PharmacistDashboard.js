@@ -1720,7 +1720,9 @@ function PharmacistDashboard() {
     }
   };
 
-  const updateRequestStatus = async (id, status) => {
+  const [stockReturn, setStockReturn] = useState(null);
+
+  const updateRequestStatus = async (id, status, responseNote = '') => {
     const requestKey = String(id);
     if (requestActionIds[requestKey]) return;
     setRequestActionIds((current) => ({ ...current, [requestKey]: 'processing' }));
@@ -1729,15 +1731,18 @@ function PharmacistDashboard() {
         apiBase: API_BASE,
         method: 'PUT',
         headers: buildJsonHeaders(),
-        body: JSON.stringify({ status })
+        body: JSON.stringify({ status, responseNote })
       });
       setRequests((current) => current.map((item) => (
         String(item.id) === requestKey ? { ...item, ...updated, id: item.id, status: updated?.status || status } : item
       )));
       setToast({ type: 'success', text: `Request marked ${String(updated?.status || status)}.` });
+      if (status === 'Out of Stock') setStockReturn(null);
       fetchRequests();
     } catch (e) {
-      setToast({ type: 'error', text: String(e?.message || 'Request update failed.') });
+      const message = String(e?.message || 'Request update failed.');
+      if (status === 'Out of Stock') setStockReturn(previous => previous ? { ...previous, error: message } : null);
+      setToast({ type: 'error', text: message });
     } finally {
       setRequestActionIds((current) => {
         const next = { ...current };
@@ -4135,6 +4140,7 @@ function PharmacistDashboard() {
                         <td>{r.requested_by || '—'}</td>
                         <td>
                           <span className={`pharm-badge ${String(r.status || '').toLowerCase().replace(/\s/g, '-')}`}>{r.status || 'Pending'}</span>
+                          {r.response_note && <div style={{ marginTop: 6, maxWidth: 260, whiteSpace: 'normal', fontSize: 12 }}>{r.response_note}</div>}
                         </td>
                         <td className="pharm-right">
                           <div className="pharm-actions">
@@ -4147,6 +4153,9 @@ function PharmacistDashboard() {
                               <button type="button" className="pharm-btn primary" onClick={() => fulfillRequest(r)} disabled={Boolean(requestActionIds[String(r.id)])}>
                                 {requestActionIds[String(r.id)] === 'fulfilling' ? 'Fulfilling...' : 'Fulfill'}
                               </button>
+                            )}
+                            {['pending', 'processing', 'in progress', 'approved'].includes(String(r.status || '').toLowerCase()) && (
+                              <button type="button" className="pharm-btn" disabled={Boolean(requestActionIds[String(r.id)])} onClick={() => setStockReturn({ request: r, note: 'The requested quantity is unavailable. This order could not be fulfilled because there is insufficient stock.' })}>Out of Stock</button>
                             )}
                             {String(r.status || '').toLowerCase() === 'completed' && (
                               <span className="pharm-done"><CheckCircle2 size={16} /> Done</span>
@@ -4771,6 +4780,24 @@ function PharmacistDashboard() {
         <div className={`pharm-toast ${toast.type}`}>
           {toast.type === 'error' ? <AlertCircle size={16} /> : <CheckCircle2 size={16} />}
           <span>{toast.text}</span>
+        </div>
+      )}
+
+      {stockReturn && (
+        <div className="pharm-modal-overlay">
+          <form className="pharm-modal-card" role="dialog" aria-modal="true" aria-labelledby="stock-return-title" onSubmit={event => { event.preventDefault(); updateRequestStatus(stockReturn.request.id, 'Out of Stock', stockReturn.note); }}>
+            <div className="pharm-modal-head"><h3 className="pharm-modal-title" id="stock-return-title">Return order: Out of Stock</h3></div>
+            <div className="pharm-modal-body">
+              <p className="pharm-modal-text">This message will appear in the nurse's order history. No stock will be deducted and no charges will be added.</p>
+              <label className="pharm-label" htmlFor="stock-return-note">Message to nurse</label>
+              {stockReturn.error && <p role="alert" style={{ color: '#b91c1c' }}>{stockReturn.error}</p>}
+              <textarea id="stock-return-note" className="pharm-input" autoFocus required minLength={5} maxLength={500} rows={4} value={stockReturn.note} onChange={event => setStockReturn(previous => ({ ...previous, note: event.target.value }))} disabled={Boolean(requestActionIds[String(stockReturn.request.id)])} />
+            </div>
+            <div className="pharm-modal-actions">
+              <button className="pharm-btn" type="button" disabled={Boolean(requestActionIds[String(stockReturn.request.id)])} onClick={() => setStockReturn(null)}>Cancel</button>
+              <button className="pharm-btn primary" type="submit" disabled={Boolean(requestActionIds[String(stockReturn.request.id)]) || stockReturn.note.trim().length < 5}>{requestActionIds[String(stockReturn.request.id)] ? 'Sending...' : 'Send to Nurse'}</button>
+            </div>
+          </form>
         </div>
       )}
 
